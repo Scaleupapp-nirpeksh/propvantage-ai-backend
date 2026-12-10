@@ -87,6 +87,8 @@ import peopleRoutes from './routes/peopleRoutes.js';
 // SP5 — scheduled weekly + monthly digest cron
 import { registerScheduledInsightJobs } from './jobs/generateScheduledInsights.js';
 import taskAutoGenerationService from './services/taskAutoGenerationService.js';
+import accountingRoutes from './routes/accountingRoutes.js';
+import { startAccountingScheduler } from './services/accounting/accountingSyncService.js';
 import { registerScheduledReportJobs } from './jobs/generateScheduledReports.js';
 import { registerNightlyPerformanceSnapshotJob } from './jobs/nightlyPerformanceSnapshot.js';
 import { registerMoraleSummariesJob } from './jobs/generateMoraleSummaries.js';
@@ -214,6 +216,9 @@ app.use('/api/support', supportRoutes);
 // AI voice agent — provider webhook is unauthenticated (secret-verified) inside the router.
 app.use('/api/voice', voiceRoutes);
 app.use('/api/imports', importRoutes);
+// Accounting connector (NetSuite first). Auth is applied inside the router;
+// the built-in practice NetSuite under it verifies its own signed tokens.
+app.use('/api/accounting', accountingRoutes);
 // People & Performance — protect is applied inside peopleRoutes (router.use(protect))
 app.use('/api/people', peopleRoutes);
 app.use('/api/home', homeRoutes);
@@ -514,6 +519,14 @@ httpServer.listen(PORT, () => {
   // task/approval SLA escalation. This service defined its cron schedules but
   // was never started. It creates tasks and notifications against live data,
   // so it is opt-in: set TASK_AUTOMATION_ENABLED=true to switch it on.
+  // Accounting connector: every 30 minutes, sync organizations that have
+  // connected an accounting system AND switched automatic sync on. With no
+  // such organization this does nothing.
+  try {
+    startAccountingScheduler();
+  } catch (err) {
+    console.error('[accounting] Failed to start scheduler:', err.message);
+  }
   if (process.env.TASK_AUTOMATION_ENABLED === 'true') {
     try {
       taskAutoGenerationService.start();

@@ -59,6 +59,7 @@ const auditLogSchema = new mongoose.Schema(
         'PASSWORD_CHANGED',
         'PASSWORD_RESET_REQUESTED',
         'PASSWORD_RESET_COMPLETED',
+        'PASSWORD_CHANGE_FAILED',
         // User management
         'USER_INVITED',
         'USER_ACTIVATED',
@@ -80,6 +81,14 @@ const auditLogSchema = new mongoose.Schema(
         'PERMISSION_DENIED',
         'SUSPICIOUS_ACTIVITY',
         'ACCOUNT_UNLOCKED',
+        // Accounting connector
+        'ACCOUNTING_CONNECTION_STARTED',
+        'ACCOUNTING_CONNECTED',
+        'ACCOUNTING_CONNECT_FAILED',
+        'ACCOUNTING_DISCONNECTED',
+        'ACCOUNTING_MAPPING_SAVED',
+        'ACCOUNTING_SETTINGS_SAVED',
+        'ACCOUNTING_SYNC_STARTED',
       ],
       index: true,
     },

@@ -279,6 +279,10 @@ export const PERMISSIONS = {
   VOICE: {
     MANAGE_PLAYBOOKS: 'voice:manage_playbooks',
   },
+  // ─── INTEGRATIONS (accounting systems) ───────────────
+  INTEGRATIONS: {
+    MANAGE: 'integrations:manage',
+  },
 };
 
 export const ALL_PERMISSIONS = Object.values(PERMISSIONS).flatMap((group) =>

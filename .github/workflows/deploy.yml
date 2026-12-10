@@ -89,9 +89,13 @@ jobs:
           echo "=== CERT: before ==="; echo | openssl s_client -connect 127.0.0.1:443 -servername api.prop-vantage.com 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null || true
           if command -v certbot >/dev/null 2>&1; then
             timeout 150 certbot renew --non-interactive --no-random-sleep-on-renew --deploy-hook "nginx -s reload" 2>&1 | tail -12 || echo "CERT_RENEW_FAILED_OR_TIMED_OUT"
-            # The renewal timer was found inactive on 2026-09-05 (cert had lapsed) — keep it on.
-            systemctl enable --now certbot.timer >/dev/null 2>&1 || true
-            systemctl is-active certbot.timer 2>/dev/null | sed 's/^/certbot.timer: /' || true
+            # Nightly renewal runs from root's crontab (certbot is pip-installed, so there is no
+            # systemd timer). The cert lapsed on 2026-09-05 and 2026-12-04 because cron's default
+            # PATH has no /usr/sbin, so certbot's nginx plugin could not find nginx and failed
+            # silently. Keep the job present with an explicit PATH.
+            CERT_CRON='0 3 * * * PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /usr/local/bin/certbot renew --quiet --deploy-hook "systemctl reload nginx"'
+            { crontab -l 2>/dev/null | grep -v 'certbot renew' || true; echo "$CERT_CRON"; } | crontab - || true
+            crontab -l 2>/dev/null | grep -c 'PATH=.*certbot renew' | sed 's/^/certbot nightly renewal jobs installed: /' || true
           else
             echo "CERT: certbot not found on PATH"
           fi

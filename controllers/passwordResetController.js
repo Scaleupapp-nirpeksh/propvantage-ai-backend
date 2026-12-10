@@ -231,7 +231,7 @@ export const changePassword = asyncHandler(async (req, res) => {
   if (!matches) {
     logAuditEvent({
       action: 'PASSWORD_CHANGE_FAILED',
-      severity: 'warning',
+      severity: 'warn',
       message: 'Password change rejected: current password incorrect',
       actor: { userId: user._id, email: user.email },
       organization: user.organization,
