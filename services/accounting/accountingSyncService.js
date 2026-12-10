@@ -23,6 +23,10 @@ import '../../models/unitModel.js';
 import { decrypt } from '../../utils/encryption.js';
 import { getProvider } from './providers/index.js';
 import { AccountingError, asAccountingError } from './accountingError.js';
+import { pullPayments, inboundSummary } from './accountingInboundService.js';
+import { reconcile, fingerprintOf } from './accountingReconcileService.js';
+import User from '../../models/userModel.js';
+import { sendEmail } from '../../utils/emailService.js';
 
 export const MAX_AUTO_ATTEMPTS = 5;
 export const DEFAULT_RUN_LIMIT = 200; // per flow, per run
@@ -108,6 +112,9 @@ const candidateFilters = {
     organization: connection.organization,
     status: { $in: RECEIVED_PAYMENT_STATUSES },
     paymentDate: { $gte: connection.syncFrom },
+    // Receipts that were brought IN from the accounting system are never sent back out.
+    'externalSource.id': { $exists: false },
+    transactionNumber: { $not: /^NS-/ },
     _id: { $nin: exclude },
   }),
 };
@@ -172,6 +179,8 @@ const sendOne = async (ctx, flow, entity, state) => {
     return await saveOutcome(ctx, flow, entity, {
       status: 'synced',
       remoteId: String(result.remoteId),
+      fingerprint: fingerprintOf(flow, entity),
+      drift: null,
       warning: result.warning || null,
       error: null,
       errorDetail: null,
@@ -243,8 +252,36 @@ const markConnectionBroken = (message) => ({
 
 // ─── Public API ─────────────────────────────────────────────────────────────
 
+const touchLock = (connectionId) =>
+  AccountingConnection.updateOne({ _id: connectionId }, { $set: { syncLockUntil: new Date(Date.now() + LOCK_MS) } });
+
+/** Tell the person who connected it, once, that the connection has stopped working. */
+const notifyBroken = async (connection, provider, message) => {
+  if (connection.health?.brokenNoticeSentAt) return;
+  try {
+    const user = connection.connectedBy ? await User.findById(connection.connectedBy).select('email firstName') : null;
+    if (!user?.email) return;
+    await AccountingConnection.updateOne({ _id: connection._id }, { $set: { 'health.brokenNoticeSentAt': new Date() } });
+    const base = (process.env.FRONTEND_URL || '').replace(/\/+$/, '');
+    await sendEmail({
+      to: user.email,
+      subject: `PropVantage AI: the ${provider.name} connection has stopped working`,
+      text: `Hello ${user.firstName || ''},\n\nPropVantage could not reach ${provider.name}, so nothing is being sent or received.\n\nReason: ${message}\n\nOpen Settings > Accounting and press "Test connection"${base ? `: ${base}/settings/accounting` : ''}.\nNothing has been lost; everything waiting will be sent once the connection works again.\n`,
+      html: `<p>Hello ${user.firstName || ''},</p><p>PropVantage could not reach ${provider.name}, so nothing is being sent or received.</p><p><strong>Reason:</strong> ${String(message).replace(/[<>&]/g, '')}</p><p>Open <strong>Settings &gt; Accounting</strong> and press "Test connection".</p><p>Nothing has been lost; everything waiting will be sent once the connection works again.</p>`,
+    });
+  } catch (err) {
+    console.error('[accounting] could not send the broken-connection notice:', err.message);
+  }
+};
+
 /**
- * Send everything that is waiting for one organization.
+ * One full round for an organization, in three independent parts:
+ *   1. send what is waiting           (PropVantage -> accounting system)
+ *   2. look for payments recorded there (accounting system -> PropVantage)
+ *   3. check the two have not drifted apart
+ * A problem in one part does not stop the others, unless the connection
+ * itself is unusable, in which case the round stops at once.
+ *
  * @returns {Promise<{ started: boolean, sent?: number, failed?: number, message: string }>}
  */
 export const runSync = async (organizationId, { trigger = 'manual', limit = DEFAULT_RUN_LIMIT } = {}) => {
@@ -259,33 +296,69 @@ export const runSync = async (organizationId, { trigger = 'manual', limit = DEFA
 
   const ctx = buildContext(connection);
   const state = { sent: 0, failed: 0, customers: new Map() };
+  const inbound = { found: 0, added: 0, waiting: 0, changed: 0 };
   const startedAt = new Date();
-  let message = '';
-  let extra = {};
+  const problems = [];
+  let broken = null;   // the connection itself is unusable
+  let stopped = false; // stop the round, but the connection is probably fine
+  let handled = 0;
+  const heartbeat = async () => { handled += 1; if (handled % 20 === 0) await touchLock(connection._id); };
 
-  try {
+  const part = async (name, work) => {
+    if (broken || stopped) return;
+    try {
+      await work();
+    } catch (raw) {
+      const err = asAccountingError(raw);
+      problems.push(`${name}: ${err.message}`);
+      if (err.connection) broken = err;
+      else if (err.abortRun) stopped = true;
+    }
+  };
+
+  await part('Sending', async () => {
     for (const flow of SYNC_FLOWS) {
       if (!connection.flows?.[flow]?.enabled) continue;
       const exclude = await settledIds(connection._id, flow);
       const filter = await candidateFilters[flow](connection, exclude);
       const entities = await loaders[flow](filter, limit);
       for (const entity of entities) {
+        await heartbeat();
         await sendOne(ctx, flow, entity, state);
       }
     }
-    message = state.sent || state.failed
-      ? `${state.sent} sent, ${state.failed} ${state.failed === 1 ? 'needs' : 'need'} attention.`
-      : 'Everything is already up to date.';
-  } catch (raw) {
-    const err = asAccountingError(raw);
-    message = `Stopped: ${err.message}`;
-    if (err.connection) extra = markConnectionBroken(err.message);
+  });
+
+  await part('Receiving', () => pullPayments(ctx, inbound, { heartbeat }));
+
+  let checks = { drifted: 0, differences: 0 };
+  await part('Checking', async () => { checks = await reconcile(ctx, { heartbeat }); });
+
+  // ── Summary in plain words ──
+  const bits = [];
+  if (state.sent || state.failed) bits.push(`${state.sent} sent, ${state.failed} ${state.failed === 1 ? 'needs' : 'need'} attention`);
+  if (inbound.found || inbound.added) {
+    bits.push(`${inbound.found} new payment${inbound.found === 1 ? '' : 's'} found in ${ctx.provider.name}${inbound.added ? `, ${inbound.added} added` : ''}`);
   }
+  if (inbound.changed) bits.push(`${inbound.changed} added payment${inbound.changed === 1 ? '' : 's'} changed in ${ctx.provider.name}`);
+  if (checks.drifted) bits.push(`${checks.drifted} sent record${checks.drifted === 1 ? '' : 's'} changed in PropVantage afterwards`);
+  let message = bits.length ? `${bits.join('; ')}.` : 'Everything is already up to date.';
+  if (problems.length) message = `${broken || stopped ? 'Stopped' : 'Finished with a problem'}: ${problems.join(' ')}${bits.length ? ` Before that: ${bits.join('; ')}.` : ''}`;
+
+  const clean = !problems.length;
+  const extra = {
+    'health.consecutiveFailures': clean ? 0 : (connection.health?.consecutiveFailures || 0) + 1,
+    ...(clean ? { 'health.lastSuccessAt': new Date(), 'health.brokenNoticeSentAt': null } : {}),
+    ...(broken ? markConnectionBroken(broken.message) : {}),
+  };
 
   await finishRun(connection._id, {
     startedAt, finishedAt: new Date(), trigger, sent: state.sent, failed: state.failed, skipped: 0, message,
   }, extra);
-  return { started: true, sent: state.sent, failed: state.failed, message };
+
+  if (broken && trigger === 'schedule') await notifyBroken(connection, ctx.provider, broken.message);
+
+  return { started: true, sent: state.sent, failed: state.failed, inbound, checks, message };
 };
 
 /** Try one failed record again, now. */
@@ -339,6 +412,39 @@ export const getSummary = async (connection) => {
     };
   }
   return summary;
+};
+
+/** Everything the screen needs about the state of the two-way link. */
+export const getOverview = async (connection) => {
+  const [flows, inbound, drifted, balanceDifferences] = await Promise.all([
+    getSummary(connection),
+    inboundSummary(connection),
+    AccountingSyncRecord.countDocuments({ connection: connection._id, drift: { $ne: null } }),
+    AccountingSyncRecord.countDocuments({
+      connection: connection._id, flow: 'customers', remoteBalance: { $ne: null },
+      $expr: { $gt: [{ $abs: { $subtract: ['$remoteBalance', '$expectedBalance'] } }, 1] },
+    }),
+  ]);
+  // Automatic sync is on, yet it keeps failing or has stopped running: say so.
+  const lastGood = connection.health?.lastSuccessAt;
+  const failures = connection.health?.consecutiveFailures || 0;
+  const lastRan = connection.lastSync?.finishedAt;
+  const automatic = connection.status === 'active' && connection.autoSync;
+  const stale = automatic && (
+    failures >= 3 ||
+    (lastRan && Date.now() - new Date(lastRan).getTime() > 3 * 60 * 60 * 1000)
+  );
+  return {
+    flows,
+    inbound,
+    drifted,
+    balanceDifferences,
+    health: {
+      lastSuccessAt: lastGood || null,
+      consecutiveFailures: failures,
+      stale,
+    },
+  };
 };
 
 // ─── Scheduler ──────────────────────────────────────────────────────────────

@@ -502,7 +502,8 @@ describe('API', () => {
     const mapped = await call(controller.saveMapping, { org, body: { mapping: MAPPING } });
     expect(mapped.res.body.data.status).toBe('paused');
 
-    const noFlows = await call(controller.saveSettings, { org, body: { active: true } });
+    // Practice mode starts with receiving switched on; with that off too there is nothing to sync.
+    const noFlows = await call(controller.saveSettings, { org, body: { active: true, inbound: { payments: { enabled: false } } } });
     expect(noFlows.res.statusCode).toBe(400);
 
     const future = await call(controller.saveSettings, { org, body: { syncFrom: new Date(Date.now() + DAY) } });

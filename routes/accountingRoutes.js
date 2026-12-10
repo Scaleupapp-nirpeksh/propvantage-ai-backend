@@ -25,6 +25,15 @@ import {
   listRecords,
   retrySyncRecord,
   listDemoRecords,
+  markRecordHandled,
+  listInbound,
+  searchBuyers,
+  addInbound,
+  ignoreInboundRecord,
+  restoreInboundRecord,
+  markInboundHandled,
+  listBalanceDifferences,
+  simulateDemo,
 } from '../controllers/accountingController.js';
 
 const router = express.Router();
@@ -70,6 +79,18 @@ router.post('/sync', syncLimiter, syncNow);
 router.get('/records', listRecords);
 router.post('/records/:id/retry', syncLimiter, retrySyncRecord);
 
+router.post('/records/:id/handled', markRecordHandled);
+
+// Received from the accounting system
+router.get('/inbound', listInbound);
+router.get('/buyers', searchBuyers);
+router.post('/inbound/:id/add', syncLimiter, addInbound);
+router.post('/inbound/:id/ignore', ignoreInboundRecord);
+router.post('/inbound/:id/restore', restoreInboundRecord);
+router.post('/inbound/:id/handled', markInboundHandled);
+router.get('/balances', listBalanceDifferences);
+
 router.get('/demo/records', listDemoRecords);
+router.post('/demo/simulate', syncLimiter, simulateDemo);
 
 export default router;

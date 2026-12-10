@@ -12,6 +12,7 @@ const demoNetsuiteRecordSchema = new mongoose.Schema(
     internalId: { type: String, required: true },
     externalId: { type: String, default: null },
     body: { type: mongoose.Schema.Types.Mixed, default: {} },
+    deleted: { type: Boolean, default: false },
   },
   { timestamps: true, minimize: false }
 );

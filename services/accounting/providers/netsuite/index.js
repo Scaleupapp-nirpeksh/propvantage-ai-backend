@@ -438,6 +438,97 @@ const pushPayment = async (ctx, { transaction, customerRemoteId, externalId }) =
   return { remoteId };
 };
 
+// ─── Reading back (NetSuite -> PropVantage) ────────────────────────────────
+// VERIFY ON REAL ACCOUNT: the query below is the only place the reading side
+// depends on SuiteQL names. Everything else is read through the same record
+// API the sending side uses.
+
+const OWN_PAYMENT_PREFIX = 'PV-PAY-';
+const OWN_CUSTOMER_PREFIX = 'PV-CUST-';
+
+const sqlTimestamp = (date) => new Date(date).toISOString().slice(0, 19).replace('T', ' ');
+
+/**
+ * Customer payments created or changed since `since`.
+ * @returns {Promise<Array<{ remoteId: string, modified: string }>>}
+ */
+const listChangedPayments = async (ctx, since) => {
+  const rows = await suiteql(
+    ctx,
+    `SELECT id, TO_CHAR(lastmodifieddate, 'YYYY-MM-DD HH24:MI:SS') AS modified FROM transaction WHERE type = 'CustPymt' AND lastmodifieddate >= TO_DATE('${sqlTimestamp(since)}', 'YYYY-MM-DD HH24:MI:SS') ORDER BY lastmodifieddate, id`,
+    { maxRows: 20000 }
+  );
+  return rows.map((r) => ({ remoteId: String(r.id), modified: String(r.modified || r.lastmodifieddate || '') }));
+};
+
+/** Payments deleted since `since`. Optional: an account that cannot answer returns none. */
+const listDeletedPayments = async (ctx, since) => {
+  try {
+    const rows = await suiteql(
+      ctx,
+      `SELECT recordid FROM deletedrecord WHERE recordtypeid = 'customerpayment' AND deleteddate >= TO_DATE('${sqlTimestamp(since)}', 'YYYY-MM-DD HH24:MI:SS')`,
+      { maxRows: 5000 }
+    );
+    return rows.map((r) => String(r.recordid));
+  } catch (err) {
+    if (err.connection || err.abortRun) throw err;
+    return [];
+  }
+};
+
+const parseDate = (value) => {
+  if (!value) return null;
+  // A plain calendar date is a date in India, not midnight UTC.
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T00:00:00+05:30`) : new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d;
+};
+
+/** One customer payment, in PropVantage's terms. Returns null if it no longer exists. */
+const getPayment = async (ctx, remoteId) => {
+  let record;
+  try {
+    record = await getRecord(ctx, 'customerpayment', remoteId);
+  } catch (err) {
+    if (err.status === 404) return null;
+    throw err;
+  }
+  const externalId = String(record.externalId || '');
+  const statusText = `${record.status?.refName || ''} ${record.status?.id || ''}`;
+  return {
+    remoteId: String(record.id ?? remoteId),
+    number: String(record.tranId || ''),
+    amount: round2(record.payment ?? record.total),
+    date: parseDate(record.tranDate),
+    customerId: record.customer?.id ? String(record.customer.id) : '',
+    customerName: String(record.customer?.refName || ''),
+    memo: String(record.memo || ''),
+    voided: record.voided === true || /void/i.test(statusText),
+    // Sent by PropVantage itself: never brought back in.
+    isOwn: externalId.startsWith(OWN_PAYMENT_PREFIX),
+  };
+};
+
+/** A customer: who they are to PropVantage (if we created them) and what they owe. */
+const getCustomer = async (ctx, remoteId) => {
+  let record;
+  try {
+    record = await getRecord(ctx, 'customer', remoteId);
+  } catch (err) {
+    if (err.status === 404) return null;
+    throw err;
+  }
+  const externalId = String(record.externalId || '');
+  const name = record.entityId || record.companyName || `${record.firstName || ''} ${record.lastName || ''}`.trim();
+  const balance = Number(record.balance);
+  return {
+    remoteId: String(record.id ?? remoteId),
+    name: String(name || ''),
+    // The PropVantage buyer id, when this customer was created by PropVantage.
+    ownLeadId: externalId.startsWith(OWN_CUSTOMER_PREFIX) ? externalId.slice(OWN_CUSTOMER_PREFIX.length) : null,
+    balance: Number.isFinite(balance) ? round2(balance) : null,
+  };
+};
+
 // ─── Connection ─────────────────────────────────────────────────────────────
 
 const normaliseAccountId = (raw) => {
@@ -490,4 +581,9 @@ export default {
   pushCustomer,
   pushInvoice,
   pushPayment,
+  supportsInbound: true,
+  listChangedPayments,
+  listDeletedPayments,
+  getPayment,
+  getCustomer,
 };

@@ -20,8 +20,23 @@ import {
   loadContext,
   runSync,
   retryRecord,
-  getSummary,
+  getOverview,
 } from '../services/accounting/accountingSyncService.js';
+import AccountingInboundRecord from '../models/accountingInboundRecordModel.js';
+import AccountingCustomerLink from '../models/accountingCustomerLinkModel.js';
+import Lead from '../models/leadModel.js';
+import Sale from '../models/salesModel.js';
+import PaymentPlan from '../models/paymentPlanModel.js';
+import PaymentTransaction from '../models/paymentTransactionModel.js';
+import '../models/unitModel.js';
+import {
+  postInboundPayment,
+  ignoreInbound,
+  restoreInbound,
+  acknowledgeChanged,
+} from '../services/accounting/accountingInboundService.js';
+import { acknowledgeDrift } from '../services/accounting/accountingReconcileService.js';
+import { recordPaymentThere, createCustomerThere, changePaymentThere } from '../services/accounting/demoNetsuite/simulate.js';
 
 const orgOf = (req) => req.user.organization;
 
@@ -52,6 +67,11 @@ const present = (connection) => {
     mapping: c.mapping || {},
     mappingCompletedAt: c.mappingCompletedAt,
     flows: Object.fromEntries(SYNC_FLOWS.map((f) => [f, { enabled: Boolean(c.flows?.[f]?.enabled) }])),
+    inbound: {
+      supported: Boolean(getProvider(c.provider).supportsInbound),
+      payments: { enabled: Boolean(c.inbound?.payments?.enabled) },
+      autoPost: Boolean(c.inbound?.autoPost),
+    },
     syncFrom: c.syncFrom,
     autoSync: c.autoSync,
     lastTestedAt: c.lastTestedAt,
@@ -223,6 +243,8 @@ export const connectDemo = asyncHandler(async (req, res) => {
     status: 'setup',
     // Practice mode: include the last 90 days so there is something to see.
     syncFrom: new Date(Date.now() - 90 * 24 * 60 * 60 * 1000),
+    // Practice mode shows the return journey too. For a real account it is off until chosen.
+    inbound: { payments: { enabled: true } },
     accountId,
     credentials: encryptAll(credentials),
     credentialHint: 'demo',
@@ -284,6 +306,9 @@ export const disconnect = asyncHandler(async (req, res) => {
   }
 
   await AccountingSyncRecord.deleteMany({ connection: connection._id });
+  // Receipts already added to PropVantage stay; only the waiting list and the matches go.
+  await AccountingInboundRecord.deleteMany({ connection: connection._id });
+  await AccountingCustomerLink.deleteMany({ connection: connection._id });
   if (connection.mode === 'demo') await DemoNetsuiteRecord.deleteMany({ account: connection.accountId });
   await AccountingConnection.deleteOne({ _id: connection._id });
 
@@ -364,8 +389,13 @@ export const saveSettings = asyncHandler(async (req, res) => {
   const connection = await AccountingConnection.findOne({ organization: orgOf(req) });
   if (!connection) { res.status(404); throw new Error('No accounting system is connected.'); }
 
-  const { flows, autoSync, syncFrom, active } = req.body || {};
+  const { flows, autoSync, syncFrom, active, inbound } = req.body || {};
   const set = {};
+
+  if (inbound && typeof inbound === 'object') {
+    if (typeof inbound.payments?.enabled === 'boolean') set['inbound.payments.enabled'] = inbound.payments.enabled;
+    if (typeof inbound.autoPost === 'boolean') set['inbound.autoPost'] = inbound.autoPost;
+  }
 
   if (flows && typeof flows === 'object') {
     SYNC_FLOWS.forEach((flow) => {
@@ -391,7 +421,7 @@ export const saveSettings = asyncHandler(async (req, res) => {
       }
       const willBeEnabled = SYNC_FLOWS.some((flow) =>
         set[`flows.${flow}.enabled`] ?? connection.flows?.[flow]?.enabled
-      );
+      ) || (set['inbound.payments.enabled'] ?? connection.inbound?.payments?.enabled);
       if (!willBeEnabled) { res.status(400); throw new Error('Choose at least one thing to sync.'); }
       set.status = 'active';
     } else if (connection.status === 'active') {
@@ -410,7 +440,7 @@ export const saveSettings = asyncHandler(async (req, res) => {
 export const getSyncSummary = asyncHandler(async (req, res) => {
   const connection = await AccountingConnection.findOne({ organization: orgOf(req) });
   if (!connection) return res.json({ success: true, data: null });
-  res.json({ success: true, data: { connection: present(connection), flows: await getSummary(connection) } });
+  res.json({ success: true, data: { connection: present(connection), ...(await getOverview(connection)) } });
 });
 
 /**
@@ -445,7 +475,10 @@ export const listRecords = asyncHandler(async (req, res) => {
   const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 25));
   const filter = { organization: orgOf(req), connection: connection._id };
   if (['synced', 'failed'].includes(req.query.status)) filter.status = req.query.status;
-  if (req.query.status === 'warning') { filter.status = 'synced'; filter.warning = { $ne: null }; }
+  if (req.query.status === 'warning') {
+    filter.status = 'synced';
+    filter.$or = [{ warning: { $ne: null } }, { drift: { $ne: null } }];
+  }
   if (SYNC_FLOWS.includes(req.query.flow)) filter.flow = req.query.flow;
 
   const [rows, total] = await Promise.all([
@@ -456,7 +489,7 @@ export const listRecords = asyncHandler(async (req, res) => {
     success: true,
     data: rows.map((r) => ({
       id: r._id, flow: r.flow, entityId: r.entityId, label: r.label, amount: r.amount, recordDate: r.recordDate,
-      status: r.status, remoteId: r.remoteId, error: r.error, errorDetail: r.errorDetail, warning: r.warning,
+      status: r.status, remoteId: r.remoteId, error: r.error, errorDetail: r.errorDetail, warning: r.warning, drift: r.drift,
       retryable: r.retryable, attempts: r.attempts, lastAttemptAt: r.lastAttemptAt, syncedAt: r.syncedAt,
     })),
     pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
@@ -497,4 +530,232 @@ export const listDemoRecords = asyncHandler(async (req, res) => {
       type: r.recordType, internalId: r.internalId, externalId: r.externalId, body: r.body, receivedAt: r.updatedAt,
     })),
   });
+});
+
+/**
+ * "I have corrected the books": clear a "changed after sending" flag.
+ * @route POST /api/accounting/records/:id/handled
+ */
+export const markRecordHandled = asyncHandler(async (req, res) => {
+  const record = await acknowledgeDrift(orgOf(req), req.params.id);
+  if (!record) { res.status(404); throw new Error('That record has nothing waiting to be handled.'); }
+  res.json({ success: true, message: 'Marked as handled.' });
+});
+
+// ─── Received from the accounting system ────────────────────────────────────
+
+const WAITING_STATES = ['needs_matching', 'needs_review', 'failed'];
+
+/** Labels a person can recognise a payment plan by. */
+const planLabels = async (organization, plans) => {
+  const sales = await Sale.find({ organization, _id: { $in: plans.map((p) => p.sale) } })
+    .select('unit').populate('unit', 'unitNumber').lean();
+  const unitOf = new Map(sales.map((s) => [String(s._id), s.unit?.unitNumber]));
+  return plans.map((p) => ({
+    id: String(p._id),
+    label: [p.project?.name, unitOf.get(String(p.sale)) ? `Unit ${unitOf.get(String(p.sale))}` : null].filter(Boolean).join(' · ') || 'Payment plan',
+  }));
+};
+
+const plansFor = async (organization, leadIds) => {
+  const plans = await PaymentPlan.find({ organization, customer: { $in: leadIds }, status: 'active' })
+    .select('customer sale project').populate('project', 'name').lean();
+  const labels = await planLabels(organization, plans);
+  const byLead = new Map();
+  plans.forEach((p, i) => {
+    const key = String(p.customer);
+    byLead.set(key, [...(byLead.get(key) || []), labels[i]]);
+  });
+  return byLead;
+};
+
+/** @route GET /api/accounting/inbound?state=waiting|changed|added|ignored&page= */
+export const listInbound = asyncHandler(async (req, res) => {
+  const connection = await AccountingConnection.findOne({ organization: orgOf(req) }).select('_id');
+  const empty = { success: true, data: [], pagination: { page: 1, limit: 10, total: 0, totalPages: 0 } };
+  if (!connection) return res.json(empty);
+
+  const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+  const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 10));
+  const states = { waiting: WAITING_STATES, changed: ['changed'], added: ['posted'], ignored: ['ignored'] }[req.query.state] || WAITING_STATES;
+  const filter = { organization: orgOf(req), connection: connection._id, state: { $in: states } };
+
+  const [rows, total] = await Promise.all([
+    AccountingInboundRecord.find(filter).sort({ recordDate: -1, _id: -1 }).skip((page - 1) * limit).limit(limit)
+      .populate('lead', 'firstName lastName')
+      .populate('transaction', 'transactionNumber')
+      .populate('possibleDuplicateOf', 'transactionNumber amount paymentDate')
+      .lean(),
+    AccountingInboundRecord.countDocuments(filter),
+  ]);
+  const plans = await plansFor(orgOf(req), rows.filter((r) => r.lead).map((r) => r.lead._id));
+
+  res.json({
+    success: true,
+    data: rows.map((r) => ({
+      id: r._id,
+      remoteId: r.remoteId,
+      number: r.remoteNumber,
+      customerName: r.remoteCustomerName,
+      amount: r.amount,
+      date: r.recordDate,
+      memo: r.memo,
+      state: r.state,
+      needs: r.needs,
+      reason: r.reason,
+      buyer: r.lead ? { id: r.lead._id, name: `${r.lead.firstName || ''} ${r.lead.lastName || ''}`.trim() } : null,
+      paymentPlanId: r.paymentPlan,
+      plans: r.lead ? plans.get(String(r.lead._id)) || [] : [],
+      receiptNumber: r.transaction?.transactionNumber || null,
+      possibleDuplicate: r.possibleDuplicateOf
+        ? { number: r.possibleDuplicateOf.transactionNumber, amount: r.possibleDuplicateOf.amount, date: r.possibleDuplicateOf.paymentDate }
+        : null,
+      postedAt: r.postedAt,
+      postedAutomatically: r.postedAutomatically,
+    })),
+    pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
+  });
+});
+
+/**
+ * Buyers with an active payment plan, for matching a payment by hand.
+ * @route GET /api/accounting/buyers?search=
+ */
+export const searchBuyers = asyncHandler(async (req, res) => {
+  const search = String(req.query.search || '').trim().slice(0, 60);
+  if (search.length < 2) return res.json({ success: true, data: [] });
+  const pattern = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').split(/\s+/).join('.*'), 'i');
+
+  const withPlans = await PaymentPlan.find({ organization: orgOf(req), status: 'active' }).distinct('customer');
+  const leads = await Lead.find({
+    organization: orgOf(req), _id: { $in: withPlans },
+    $or: [{ firstName: pattern }, { lastName: pattern }],
+  }).select('firstName lastName').limit(20).lean();
+  const plans = await plansFor(orgOf(req), leads.map((l) => l._id));
+
+  res.json({
+    success: true,
+    data: leads.map((l) => ({
+      id: l._id,
+      name: `${l.firstName || ''} ${l.lastName || ''}`.trim(),
+      plans: plans.get(String(l._id)) || [],
+    })),
+  });
+});
+
+const inboundAction = (work, okMessage) => asyncHandler(async (req, res) => {
+  const ctx = await loadContext(orgOf(req));
+  if (!ctx) { res.status(404); throw new Error('No accounting system is connected.'); }
+  let row;
+  try {
+    row = await work(ctx, req);
+  } catch (err) {
+    return fail(res, err, err instanceof AccountingError ? 400 : 500);
+  }
+  res.json({
+    success: true,
+    data: { id: row._id, state: row.state, needs: row.needs, reason: row.reason },
+    message: typeof okMessage === 'function' ? okMessage(row) : okMessage,
+  });
+});
+
+/**
+ * Add a payment found in the accounting system to PropVantage as a receipt.
+ * @route POST /api/accounting/inbound/:id/add   { leadId?, paymentPlanId?, confirm? }
+ */
+export const addInbound = inboundAction(
+  (ctx, req) => postInboundPayment(ctx, req.params.id, {
+    userId: req.user._id,
+    leadId: req.body?.leadId || undefined,
+    paymentPlanId: req.body?.paymentPlanId || undefined,
+    confirm: req.body?.confirm === true,
+  }),
+  (row) => (row.state === 'posted' ? 'Added to PropVantage.' : row.reason)
+);
+
+/** @route POST /api/accounting/inbound/:id/ignore */
+export const ignoreInboundRecord = inboundAction(
+  (ctx, req) => ignoreInbound(orgOf(req), req.params.id, req.user._id), 'Ignored. You can restore it later.'
+);
+
+/** @route POST /api/accounting/inbound/:id/restore */
+export const restoreInboundRecord = inboundAction((ctx, req) => restoreInbound(ctx, req.params.id), 'Restored.');
+
+/** @route POST /api/accounting/inbound/:id/handled */
+export const markInboundHandled = inboundAction(
+  (ctx, req) => acknowledgeChanged(orgOf(req), req.params.id, req.user._id), 'Marked as handled.'
+);
+
+// ─── Balances ───────────────────────────────────────────────────────────────
+
+/**
+ * Buyers whose balance in the accounting system is not what PropVantage expects.
+ * @route GET /api/accounting/balances
+ */
+export const listBalanceDifferences = asyncHandler(async (req, res) => {
+  const connection = await AccountingConnection.findOne({ organization: orgOf(req) }).select('_id');
+  if (!connection) return res.json({ success: true, data: [], checked: 0 });
+  const base = { connection: connection._id, flow: 'customers', remoteBalance: { $ne: null } };
+  const [rows, checked] = await Promise.all([
+    AccountingSyncRecord.find({
+      ...base, $expr: { $gt: [{ $abs: { $subtract: ['$remoteBalance', '$expectedBalance'] } }, 1] },
+    }).sort({ balanceCheckedAt: -1 }).limit(100).lean(),
+    AccountingSyncRecord.countDocuments(base),
+  ]);
+  res.json({
+    success: true,
+    checked,
+    data: rows.map((r) => ({
+      id: r._id, buyer: r.label, remoteId: r.remoteId,
+      inAccounting: r.remoteBalance, expected: r.expectedBalance,
+      difference: Math.round((r.remoteBalance - r.expectedBalance) * 100) / 100,
+      checkedAt: r.balanceCheckedAt,
+    })),
+  });
+});
+
+// ─── Practice system: pretend the accounts team did something ───────────────
+
+/** @route POST /api/accounting/demo/simulate   { action } */
+export const simulateDemo = asyncHandler(async (req, res) => {
+  const connection = await AccountingConnection.findOne({ organization: orgOf(req) });
+  if (!connection || connection.mode !== 'demo') { res.status(400); throw new Error('This is only available in the practice system.'); }
+  const account = connection.accountId;
+  const { action } = req.body || {};
+
+  const anyBuyer = () => AccountingSyncRecord.findOne({ connection: connection._id, flow: 'customers', status: 'synced' }).sort({ _id: 1 });
+  let message;
+
+  if (action === 'payment_known') {
+    const buyer = await anyBuyer();
+    if (!buyer) { res.status(400); throw new Error('Send at least one buyer to the practice system first.'); }
+    await recordPaymentThere(account, { customerId: buyer.remoteId, amount: 150000 });
+    message = `The accounts team recorded ₹1,50,000 from ${buyer.label} in the practice system.`;
+  } else if (action === 'payment_duplicate') {
+    const existing = await PaymentTransaction.findOne({
+      organization: orgOf(req), status: { $in: ['completed', 'cleared'] }, 'externalSource.id': { $exists: false },
+    }).sort({ paymentDate: -1 });
+    const buyer = existing && await AccountingSyncRecord.findOne({ connection: connection._id, flow: 'customers', status: 'synced', entityId: existing.customer });
+    if (!buyer) { res.status(400); throw new Error('Send buyers and receipts to the practice system first.'); }
+    await recordPaymentThere(account, {
+      customerId: buyer.remoteId, amount: existing.amount,
+      date: new Date(existing.paymentDate).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }),
+      memo: 'Typed in by the accounts team as well',
+    });
+    message = `The accounts team typed in a payment from ${buyer.label} that PropVantage already has.`;
+  } else if (action === 'payment_unknown') {
+    const customer = await createCustomerThere(account, { firstName: 'Walk-in', lastName: `Customer ${Date.now() % 1000}` });
+    await recordPaymentThere(account, { customerId: customer.internalId, amount: 75000 });
+    message = 'The accounts team recorded ₹75,000 from a customer PropVantage does not know.';
+  } else if (['void', 'edit', 'delete'].includes(action)) {
+    const changed = await changePaymentThere(account, {
+      void: action === 'void', delete: action === 'delete', amount: action === 'edit' ? 99000 : undefined,
+    });
+    if (!changed) { res.status(400); throw new Error('There is no payment recorded on the accounting side to change yet.'); }
+    message = { void: 'The latest payment was voided', edit: 'The latest payment was changed to ₹99,000', delete: 'The latest payment was deleted' }[action] + ' in the practice system.';
+  } else {
+    res.status(400);
+    throw new Error('Unknown action.');
+  }
+  res.json({ success: true, message: `${message} Press "Sync now" to see how PropVantage reacts.` });
 });

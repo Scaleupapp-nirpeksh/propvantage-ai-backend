@@ -35,6 +35,19 @@ const accountingSyncRecordSchema = new mongoose.Schema(
     // Sent, but something a person should look at (e.g. totals differ).
     warning: { type: String, default: null },
 
+    // What the record looked like when it was sent ("amount|status"), so a later
+    // change in PropVantage can be noticed.
+    fingerprint: { type: String, default: null },
+    // Set when the PropVantage record was changed or cancelled after sending.
+    // The books are never altered automatically: a person is told what to fix.
+    drift: { type: String, default: null },
+    driftAcknowledgedAt: { type: Date, default: null },
+
+    // Customers only: balance comparison with the accounting system.
+    remoteBalance: { type: Number, default: null },
+    expectedBalance: { type: Number, default: null },
+    balanceCheckedAt: { type: Date, default: null },
+
     attempts: { type: Number, default: 0 },
     lastAttemptAt: Date,
     syncedAt: Date,

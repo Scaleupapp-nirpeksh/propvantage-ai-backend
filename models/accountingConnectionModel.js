@@ -80,6 +80,29 @@ const accountingConnectionSchema = new mongoose.Schema(
     syncFrom: { type: Date, default: () => startOfTodayIndia() },
     autoSync: { type: Boolean, default: false },
 
+    // ── From the accounting system into PropVantage ──
+    inbound: {
+      payments: { type: flowSchema, default: () => ({}) },
+      // false: every payment found waits for a person to add it.
+      // true: a payment is added by itself ONLY when the buyer and the payment
+      //       plan are certain and nothing about it looks unusual.
+      autoPost: { type: Boolean, default: false },
+      // Time of the last complete look. The next look starts a day before it,
+      // so a clock or time-zone difference can never make us miss a record.
+      cursor: { type: Date, default: null },
+      lastPullAt: Date,
+      lastPullOk: Boolean,
+      lastPullMessage: String,
+    },
+
+    // ── Health ──
+    health: {
+      lastSuccessAt: Date,          // last run in which every part worked
+      consecutiveFailures: { type: Number, default: 0 },
+      brokenNoticeSentAt: Date,     // so the owner is emailed once per breakage, not every run
+    },
+    lastReconciledAt: { type: Date, default: null },
+
     lastTestedAt: Date,
     lastTestOk: Boolean,
     lastTestMessage: String,

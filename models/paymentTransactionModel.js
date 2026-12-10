@@ -292,6 +292,14 @@ const paymentTransactionSchema = new mongoose.Schema({
     trim: true
   },
   
+  // Set when this receipt was brought in from an accounting system rather than
+  // typed into PropVantage. Such receipts are never sent back out.
+  externalSource: {
+    system: { type: String, trim: true },   // e.g. 'netsuite'
+    account: { type: String, trim: true },
+    id: { type: String, trim: true },
+  },
+
   // Audit trail
   recordedBy: {
     type: mongoose.Schema.Types.ObjectId,

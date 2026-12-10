@@ -132,12 +132,13 @@ router.use((req, res, next) => {
 
 // ─── SuiteQL ────────────────────────────────────────────────────────────────
 
-router.post('/services/rest/query/v1/suiteql', (req, res) => {
+router.post('/services/rest/query/v1/suiteql', (req, res, next) => {
   if (!/transient/i.test(req.get('prefer') || '')) {
     return nsError(res, 400, 'Bad Request', 'Invalid request. The Prefer: transient header is required.', 'INVALID_HEADER');
   }
   const q = String(req.body?.q || '');
   const table = /\bfrom\s+([a-z_]+)/i.exec(q)?.[1]?.toLowerCase();
+  if (table === 'transaction' || table === 'deletedrecord') return next();
   if (!table || !TABLES[table]) {
     return nsError(res, 400, 'Bad Request',
       `Invalid search query. Detailed unprocessed description follows. Search error occurred: Record '${table || '?'}' was not found.`,
@@ -168,6 +169,35 @@ router.post('/services/rest/query/v1/suiteql', (req, res) => {
     totalResults: all.length,
   });
 });
+
+// Customer payments changed since a time, and payments deleted since a time.
+// Times are compared as UTC here; the connector deliberately looks back more
+// than a day so that it does not depend on which time zone the books use.
+router.post('/services/rest/query/v1/suiteql', asyncHandler(async (req, res) => {
+  const q = String(req.body?.q || '');
+  const table = /\bfrom\s+([a-z_]+)/i.exec(q)[1].toLowerCase();
+  const stamp = /TO_DATE\('(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})'/i.exec(q)?.[1];
+  const since = stamp ? new Date(`${stamp.replace(' ', 'T')}Z`) : new Date(0);
+  const limit = Math.min(1000, Math.max(1, parseInt(req.query.limit, 10) || 1000));
+  const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
+  const sqlTime = (d) => new Date(d).toISOString().slice(0, 19).replace('T', ' ');
+
+  const filter = { account: req.params.account, recordType: 'customerpayment', updatedAt: { $gte: since } };
+  let items;
+  let total;
+  if (table === 'transaction') {
+    filter.deleted = { $ne: true };
+    total = await DemoNetsuiteRecord.countDocuments(filter);
+    const rows = await DemoNetsuiteRecord.find(filter).sort({ updatedAt: 1, internalId: 1 }).skip(offset).limit(limit).lean();
+    items = rows.map((r) => ({ links: [], id: r.internalId, modified: sqlTime(r.updatedAt) }));
+  } else {
+    filter.deleted = true;
+    total = await DemoNetsuiteRecord.countDocuments(filter);
+    const rows = await DemoNetsuiteRecord.find(filter).skip(offset).limit(limit).lean();
+    items = rows.map((r) => ({ links: [], recordid: r.internalId }));
+  }
+  res.json({ links: [], count: items.length, hasMore: offset + limit < total, items, offset, totalResults: total });
+}));
 
 // ─── Records ────────────────────────────────────────────────────────────────
 
@@ -262,7 +292,17 @@ const derive = {
     }, 0));
     return { subtotal, taxTotal, total: round2(subtotal + taxTotal), status: { id: 'A', refName: 'Open' } };
   },
-  customerpayment: (body) => ({ total: round2(Number(body.payment)), unapplied: round2(Number(body.payment)) }),
+  customerpayment: (body) => ({ total: round2(Number(body.payment)), unapplied: round2(Number(body.payment)), voided: false }),
+};
+
+/** What a customer owes: open invoices less payments that still stand. */
+const balanceOf = async (account, customerId) => {
+  const rows = await DemoNetsuiteRecord.find({ account, deleted: { $ne: true }, recordType: { $in: ['invoice', 'customerpayment'] } }).lean();
+  return round2(rows.reduce((sum, r) => {
+    if (r.recordType === 'invoice' && String(r.body.entity?.id) === String(customerId)) return sum + Number(r.body.total || 0);
+    if (r.recordType === 'customerpayment' && String(r.body.customer?.id) === String(customerId) && !r.body.voided) return sum - Number(r.body.payment || 0);
+    return sum;
+  }, 0));
 };
 
 const nextInternalId = async (account, recordType) => {
@@ -305,7 +345,11 @@ router.post('/services/rest/record/v1/:type', asyncHandler(async (req, res) => {
       await DemoNetsuiteRecord.create({
         account, recordType, internalId,
         externalId: body.externalId !== undefined ? String(body.externalId) : null,
-        body: { ...body, ...derive[recordType](body) },
+        body: {
+          ...body,
+          ...derive[recordType](body),
+          ...(recordType === 'customer' ? {} : { tranId: `${recordType === 'invoice' ? 'INV' : 'PYMT'}${internalId}` }),
+        },
       });
       break;
     } catch (err) {
@@ -321,11 +365,18 @@ router.get('/services/rest/record/v1/:type/:id', asyncHandler(async (req, res) =
   const recordType = typeOf(req, res);
   if (!recordType) return;
   const record = await findRecord(req.params.account, recordType, req.params.id);
-  if (!record) return nsError(res, 404, 'Not Found', 'Record does not exist.', 'NONEXISTENT_ID');
+  if (!record || record.deleted) return nsError(res, 404, 'Not Found', 'Record does not exist.', 'NONEXISTENT_ID');
+  const computed = {};
+  if (recordType === 'customer') computed.balance = await balanceOf(req.params.account, record.internalId);
+  if (recordType === 'customerpayment' && record.body.customer?.id) {
+    const customer = await findRecord(req.params.account, 'customer', record.body.customer.id);
+    computed.customer = { id: String(record.body.customer.id), refName: customer?.body?.entityId || '' };
+  }
   res.json({
     links: [{ rel: 'self', href: selfUrl(req, `/services/rest/record/v1/${recordType}/${record.internalId}`) }],
     id: record.internalId,
     ...record.body,
+    ...computed,
   });
 }));
 
