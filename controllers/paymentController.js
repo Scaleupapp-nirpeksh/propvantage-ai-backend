@@ -698,8 +698,61 @@ const getPaymentStatistics = asyncHandler(async (req, res) => {
       }
     ]);
 
+    // Overall receivables position (all time, excluding waived/cancelled):
+    // what has been collected, what is still outstanding, and how much of what
+    // has fallen due to date has actually been collected.
+    const now = new Date();
+    const positionAgg = await Installment.aggregate([
+      {
+        $match: {
+          organization: orgId,
+          ...projectAccessFilter(req),
+          status: { $nin: ['waived', 'cancelled'] }
+        }
+      },
+      {
+        $project: {
+          currentAmount: { $ifNull: ['$currentAmount', 0] },
+          paidAmount: { $ifNull: ['$paidAmount', 0] },
+          isDue: { $lte: ['$currentDueDate', now] }
+        }
+      },
+      {
+        $addFields: {
+          outstanding: { $max: [0, { $subtract: ['$currentAmount', '$paidAmount'] }] }
+        }
+      },
+      {
+        $group: {
+          _id: null,
+          totalScheduled: { $sum: '$currentAmount' },
+          totalCollected: { $sum: '$paidAmount' },
+          totalOutstanding: { $sum: '$outstanding' },
+          dueToDate: { $sum: { $cond: ['$isDue', '$currentAmount', 0] } },
+          collectedOfDue: { $sum: { $cond: ['$isDue', { $min: ['$paidAmount', '$currentAmount'] }, 0] } },
+          overdueOutstanding: { $sum: { $cond: ['$isDue', '$outstanding', 0] } }
+        }
+      }
+    ]);
+    const pos = positionAgg[0] || {
+      totalScheduled: 0, totalCollected: 0, totalOutstanding: 0,
+      dueToDate: 0, collectedOfDue: 0, overdueOutstanding: 0
+    };
+    const position = {
+      totalScheduled: pos.totalScheduled,
+      totalCollected: pos.totalCollected,
+      totalOutstanding: pos.totalOutstanding,
+      dueToDate: pos.dueToDate,
+      overdueOutstanding: pos.overdueOutstanding,
+      // null (not 0) when nothing has fallen due yet, so the UI can show "no data"
+      collectionRate: pos.dueToDate > 0
+        ? Math.round((pos.collectedOfDue / pos.dueToDate) * 1000) / 10
+        : null
+    };
+
     const statistics = {
       period: `${period} days`,
+      position,
       payments: stats[0] || { totalPayments: 0, totalAmount: 0, averagePayment: 0 },
       overdue: overdueStats[0] || { overdueInstallments: 0, overdueAmount: 0 },
       methodBreakdown,

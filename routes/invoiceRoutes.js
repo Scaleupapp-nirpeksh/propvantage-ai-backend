@@ -16,6 +16,8 @@ import {
   exportInvoices
 } from '../controllers/invoiceController.js';
 
+import { downloadInvoicePdf } from '../controllers/pdfController.js';
+
 // Import the security middleware
 import { protect, hasPermission } from '../middleware/authMiddleware.js';
 import { PERMISSIONS } from '../config/permissions.js';
@@ -84,6 +86,11 @@ router.route('/')
 // =============================================================================
 // INDIVIDUAL INVOICE ROUTES
 // =============================================================================
+
+// @route   GET /api/invoices/:id/pdf
+// @desc    Download the invoice as a PDF
+// @access  Private (Management/Finance roles)
+router.get('/:id/pdf', hasPermission(PERMISSIONS.INVOICES.VIEW), downloadInvoicePdf);
 
 // @route   GET /api/invoices/:id
 // @route   PUT /api/invoices/:id

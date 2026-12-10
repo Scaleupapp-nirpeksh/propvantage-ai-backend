@@ -189,6 +189,10 @@ describe('weekEndOf', () => {
 // upsertDraft
 // =============================================================================
 
+// A week that is still open. Reflections lock once their week ends, so a
+// hard-coded week would start failing as soon as that date passes.
+const OPEN_WEEK = isoWeekOf(new Date());
+
 describe('upsertDraft', () => {
   test('calls findOneAndUpdate with the correct filter + set', async () => {
     const savedDoc = makeDoc();
@@ -196,10 +200,10 @@ describe('upsertDraft', () => {
     mockFindOne.mockReturnValueOnce({ lean: () => Promise.resolve(null) });
     mockFindOneAndUpdate.mockResolvedValueOnce(savedDoc);
 
-    const result = await upsertDraft(USER, '2026-W26', { wins: 'something' });
+    const result = await upsertDraft(USER, OPEN_WEEK, { wins: 'something' });
 
     expect(mockFindOneAndUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ organization: ORG, user: UID, isoWeek: '2026-W26' }),
+      expect.objectContaining({ organization: ORG, user: UID, isoWeek: OPEN_WEEK }),
       expect.objectContaining({ $set: expect.objectContaining({ 'answers.wins': 'something' }) }),
       expect.objectContaining({ upsert: true, new: true }),
     );
@@ -212,7 +216,7 @@ describe('upsertDraft', () => {
     mockFindOne.mockReturnValueOnce({ lean: () => Promise.resolve({ status: 'draft' }) });
     mockFindOneAndUpdate.mockResolvedValueOnce(savedDoc);
 
-    const result = await upsertDraft(USER, '2026-W26', { wins: 'updated' });
+    const result = await upsertDraft(USER, OPEN_WEEK, { wins: 'updated' });
     expect(result).toBe(savedDoc);
     expect(mockFindOneAndUpdate).toHaveBeenCalled();
   });
@@ -221,7 +225,7 @@ describe('upsertDraft', () => {
     // findOne returns a submitted doc
     mockFindOne.mockReturnValueOnce({ lean: () => Promise.resolve({ status: 'submitted' }) });
 
-    const err = await upsertDraft(USER, '2026-W26', { wins: 'override attempt' }).catch((e) => e);
+    const err = await upsertDraft(USER, OPEN_WEEK, { wins: 'override attempt' }).catch((e) => e);
     expect(err).toBeInstanceOf(Error);
     expect(err.message).toMatch(/already submitted/i);
     expect(err.statusCode).toBe(400);
@@ -252,7 +256,7 @@ describe('submit', () => {
 
   test('rejects when any required answer is shorter than 500 chars', async () => {
     const doc = makeDoc({
-      isoWeek: '2026-W26',
+      isoWeek: OPEN_WEEK,
       weekEnd: new Date(Date.now() + 7 * 86400000),
       answers: {
         wins:           str(499),   // too short
@@ -265,7 +269,7 @@ describe('submit', () => {
     });
     mockFindOne.mockResolvedValueOnce(doc);
 
-    const err = await submit(USER, '2026-W26').catch((e) => e);
+    const err = await submit(USER, OPEN_WEEK).catch((e) => e);
     expect(err).toBeInstanceOf(Error);
     expect(err.shortFields).toEqual(expect.arrayContaining(['wins', 'achievements']));
     expect(err.shortFields).not.toContain('areasToImprove');
@@ -275,13 +279,13 @@ describe('submit', () => {
 
   test('succeeds when ALL required answers are exactly 500 chars', async () => {
     const doc = makeDoc({
-      isoWeek: '2026-W26',
+      isoWeek: OPEN_WEEK,
       weekEnd: new Date(Date.now() + 7 * 86400000),
       answers: { ...fullAnswers },
     });
     mockFindOne.mockResolvedValueOnce(doc);
 
-    const result = await submit(USER, '2026-W26');
+    const result = await submit(USER, OPEN_WEEK);
 
     expect(result.status).toBe('submitted');
     expect(result.submittedAt).toBeInstanceOf(Date);
@@ -290,7 +294,7 @@ describe('submit', () => {
 
   test('succeeds when required answers exceed 500 chars', async () => {
     const doc = makeDoc({
-      isoWeek: '2026-W26',
+      isoWeek: OPEN_WEEK,
       weekEnd: new Date(Date.now() + 7 * 86400000),
       answers: {
         wins:           str(600),
@@ -303,7 +307,7 @@ describe('submit', () => {
     });
     mockFindOne.mockResolvedValueOnce(doc);
 
-    const result = await submit(USER, '2026-W26');
+    const result = await submit(USER, OPEN_WEEK);
     expect(result.status).toBe('submitted');
   });
 
@@ -312,15 +316,15 @@ describe('submit', () => {
   });
 
   test('throws 404 when no draft exists', async () => {
-    // weekEnd in the future (2026-W26)
+    // weekEnd in the future (the current week)
     mockFindOne.mockResolvedValueOnce(null);
-    const err = await submit(USER, '2026-W26').catch((e) => e);
+    const err = await submit(USER, OPEN_WEEK).catch((e) => e);
     expect(err.statusCode).toBe(404);
   });
 
   test('lists all short fields by name (not just the first)', async () => {
     const doc = makeDoc({
-      isoWeek: '2026-W26',
+      isoWeek: OPEN_WEEK,
       weekEnd: new Date(Date.now() + 7 * 86400000),
       answers: {
         wins:           str(10),
@@ -333,7 +337,7 @@ describe('submit', () => {
     });
     mockFindOne.mockResolvedValueOnce(doc);
 
-    const err = await submit(USER, '2026-W26').catch((e) => e);
+    const err = await submit(USER, OPEN_WEEK).catch((e) => e);
     expect(err.shortFields.sort()).toEqual(
       ['wins', 'areasToImprove', 'dislikes', 'achievements', 'plansNextWeek'].sort()
     );

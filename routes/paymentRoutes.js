@@ -18,6 +18,9 @@ import {
   getPaymentStatistics
 } from '../controllers/paymentController.js';
 
+import { downloadPaymentReceiptPdf } from '../controllers/pdfController.js';
+import { getCollectionPerformance } from '../controllers/collectionPerformanceController.js';
+
 // Import security middleware
 import { protect, hasPermission } from '../middleware/authMiddleware.js';
 import { PERMISSIONS } from '../config/permissions.js';
@@ -120,6 +123,15 @@ router.get(
   getPaymentTransactions
 );
 
+// @route   GET /api/payments/transactions/:transactionId/receipt
+// @desc    Download the receipt for a payment transaction as a PDF
+// @access  Private (Sales/Finance roles)
+router.get(
+  '/transactions/:transactionId/receipt',
+  hasPermission(PERMISSIONS.PAYMENTS.VIEW),
+  downloadPaymentReceiptPdf
+);
+
 // @route   POST /api/payments/transactions/:transactionId/verify
 // @desc    Verify a payment transaction
 // @access  Private (Finance roles)
@@ -158,6 +170,15 @@ router.get(
   '/reports/statistics',
   hasPermission(PERMISSIONS.PAYMENTS.REPORTS),
   getPaymentStatistics
+);
+
+// @route   GET /api/payments/reports/collection-performance
+// @desc    Collection efficiency metrics, by team member and by project
+// @access  Private (Management roles)
+router.get(
+  '/reports/collection-performance',
+  hasPermission(PERMISSIONS.PAYMENTS.REPORTS),
+  getCollectionPerformance
 );
 
 export default router;

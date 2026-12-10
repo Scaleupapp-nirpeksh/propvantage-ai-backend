@@ -48,6 +48,42 @@ const loginSchema = Joi.object({
     .messages({ 'any.required': 'Password is required' }),
 });
 
+const forgotPasswordSchema = Joi.object({
+  email: Joi.string().trim().lowercase().email().required()
+    .messages({ 'string.email': 'Please provide a valid email address' }),
+});
+
+// Same password policy as registration.
+const resetPasswordSchema = Joi.object({
+  token: Joi.string().hex().length(64).required()
+    .messages({
+      'string.hex': 'Reset link is invalid',
+      'string.length': 'Reset link is invalid',
+    }),
+  password: Joi.string().min(8).max(128).required()
+    .pattern(/[A-Z]/, 'uppercase')
+    .pattern(/[a-z]/, 'lowercase')
+    .pattern(/[0-9]/, 'digit')
+    .pattern(/[!@#$%^&*(),.?":{}|<>]/, 'special character')
+    .messages({
+      'string.min': 'Password must be at least 8 characters',
+      'string.pattern.name': 'Password must contain at least one {#name}',
+    }),
+});
+
+const changePasswordSchema = Joi.object({
+  currentPassword: Joi.string().max(128).required(),
+  newPassword: Joi.string().min(8).max(128).required()
+    .pattern(/[A-Z]/, 'uppercase')
+    .pattern(/[a-z]/, 'lowercase')
+    .pattern(/[0-9]/, 'digit')
+    .pattern(/[!@#$%^&*(),.?":{}|<>]/, 'special character')
+    .messages({
+      'string.min': 'Password must be at least 8 characters',
+      'string.pattern.name': 'Password must contain at least one {#name}',
+    }),
+});
+
 // ─── Validation Middleware Factory ─────────────────────────────────────────────
 
 /**
@@ -74,4 +110,4 @@ const validate = (schema) => {
   };
 };
 
-export { registerSchema, loginSchema, validate };
+export { registerSchema, loginSchema, forgotPasswordSchema, resetPasswordSchema, changePasswordSchema, validate };

@@ -15,6 +15,7 @@ import {
 } from '../controllers/salesController.js';
 
 // Import the security middleware
+import { downloadSaleCostSheetPdf } from '../controllers/pdfController.js';
 import { protect, hasPermission } from '../middleware/authMiddleware.js';
 import { PERMISSIONS } from '../config/permissions.js';
 
@@ -58,29 +59,9 @@ router.route('/:id')
 // @access  Private (Senior Management roles)
 router.put('/:id/cancel', hasPermission(PERMISSIONS.SALES.CANCEL), cancelSale);
 
-// @route   POST /api/sales/:id/documents
-// @desc    Generate sale documents (receipts, agreements, etc.)
+// @route   GET /api/sales/:id/cost-sheet/pdf
+// @desc    Download the booking cost sheet for a sale as a PDF
 // @access  Private (Sales and Management roles)
-router.post('/:id/documents', hasPermission(PERMISSIONS.SALES.DOCUMENTS), async (req, res) => {
-  try {
-    // This would typically generate PDF documents, send emails, etc.
-    // For now, we'll return a success message
-    res.json({
-      success: true,
-      message: 'Documents generated successfully',
-      documents: [
-        { type: 'receipt', status: 'generated' },
-        { type: 'agreement', status: 'generated' },
-        { type: 'cost_sheet', status: 'generated' }
-      ]
-    });
-  } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: 'Failed to generate documents',
-      error: error.message
-    });
-  }
-});
+router.get('/:id/cost-sheet/pdf', hasPermission(PERMISSIONS.SALES.DOCUMENTS), downloadSaleCostSheetPdf);
 
 export default router;

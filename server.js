@@ -86,6 +86,7 @@ import devCommissionInvoiceRoutes from './routes/devCommissionInvoiceRoutes.js';
 import peopleRoutes from './routes/peopleRoutes.js';
 // SP5 — scheduled weekly + monthly digest cron
 import { registerScheduledInsightJobs } from './jobs/generateScheduledInsights.js';
+import taskAutoGenerationService from './services/taskAutoGenerationService.js';
 import { registerScheduledReportJobs } from './jobs/generateScheduledReports.js';
 import { registerNightlyPerformanceSnapshotJob } from './jobs/nightlyPerformanceSnapshot.js';
 import { registerMoraleSummariesJob } from './jobs/generateMoraleSummaries.js';
@@ -508,6 +509,20 @@ httpServer.listen(PORT, () => {
   console.log(`PropVantage AI Server running on port ${PORT}`);
   // SP5 — schedule weekly + monthly digest cron jobs. Safe to call here:
   // node-cron only fires at the cron-expression times, not immediately.
+  // Task automation — auto-generated follow-up tasks (overdue payments, missed
+  // follow-ups, delayed milestones, new-sale onboarding), recurring tasks, and
+  // task/approval SLA escalation. This service defined its cron schedules but
+  // was never started. It creates tasks and notifications against live data,
+  // so it is opt-in: set TASK_AUTOMATION_ENABLED=true to switch it on.
+  if (process.env.TASK_AUTOMATION_ENABLED === 'true') {
+    try {
+      taskAutoGenerationService.start();
+    } catch (err) {
+      console.error('[tasks] Failed to start task automation:', err.message);
+    }
+  } else {
+    console.log('[tasks] Task automation is OFF (set TASK_AUTOMATION_ENABLED=true to enable)');
+  }
   try {
     registerScheduledInsightJobs();
   } catch (err) {

@@ -5,7 +5,15 @@ import express from 'express';
 import rateLimit from 'express-rate-limit';
 import { registerUser, loginUser } from '../controllers/authController.js';
 import { refreshTokenHandler, logoutUser, logoutAllDevices } from '../controllers/tokenController.js';
-import { registerSchema, loginSchema, validate } from '../middleware/validationSchemas.js';
+import { forgotPassword, resetPassword, changePassword } from '../controllers/passwordResetController.js';
+import {
+  registerSchema,
+  loginSchema,
+  forgotPasswordSchema,
+  resetPasswordSchema,
+  changePasswordSchema,
+  validate,
+} from '../middleware/validationSchemas.js';
 import { protect } from '../middleware/authMiddleware.js';
 import { verifyCsrfOrigin } from '../middleware/csrfProtection.js';
 
@@ -44,6 +52,40 @@ const refreshLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
 });
+
+// Rate limiter for password reset — 5 per hour per IP (covers both the
+// "send me a link" and the "set new password" steps).
+const passwordResetLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 5,
+  message: {
+    message: 'Too many password reset attempts. Please try again after 1 hour.',
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+// @route   POST /api/auth/forgot-password
+// @desc    Email a one-time password reset link
+// @access  Public
+router.post('/forgot-password', passwordResetLimiter, validate(forgotPasswordSchema), forgotPassword);
+
+// @route   POST /api/auth/reset-password
+// @desc    Set a new password using a reset token
+// @access  Public
+router.post('/reset-password', passwordResetLimiter, validate(resetPasswordSchema), resetPassword);
+
+// @route   POST /api/auth/change-password
+// @desc    Change the signed-in user's password (signs out every session)
+// @access  Private
+router.post(
+  '/change-password',
+  protect,
+  passwordResetLimiter,
+  verifyCsrfOrigin,
+  validate(changePasswordSchema),
+  changePassword
+);
 
 // @route   POST /api/auth/register
 // @desc    Register a new user and organization
