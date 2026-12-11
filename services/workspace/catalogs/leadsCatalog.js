@@ -256,6 +256,11 @@ export const leadsCatalog = {
     if (Array.isArray(viewerCtx.accessibleProjectIds)) {
       match.project = { $in: viewerCtx.accessibleProjectIds.map(toObjectId) };
     }
+    // A Sales Executive sees only the leads assigned to them — the same rule
+    // as GET /api/leads (leadController.getLeads).
+    if (!viewerCtx.isOwner && viewerCtx.role === 'Sales Executive' && viewerCtx.userId) {
+      match.assignedTo = toObjectId(viewerCtx.userId);
+    }
     return match;
   },
 };

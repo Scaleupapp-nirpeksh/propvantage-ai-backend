@@ -16,6 +16,7 @@ import {
   checkApprovalRequired,
   createApprovalRequest,
 } from '../services/approvalService.js';
+import { buildInvoiceFigures } from '../utils/invoiceFigures.js';
 
 /**
  * Helper function to convert number to words for Indian currency
@@ -134,55 +135,15 @@ const createInvoiceFromSale = asyncHandler(async (req, res) => {
       throw new Error('Cost sheet not available for this sale');
     }
 
-    // Transform cost sheet components to invoice line items
-    const lineItems = [];
-    let subtotal = 0;
-    let totalGstAmount = 0;
-
-    // Process cost sheet components
-    if (costSheetSnapshot.components && Array.isArray(costSheetSnapshot.components)) {
-      costSheetSnapshot.components.forEach(component => {
-        const itemTotal = component.amount || 0;
-        const gstRate = component.gstRate || 0;
-        const gstAmount = (itemTotal * gstRate) / 100;
-
-        lineItems.push({
-          itemCode: component.code || '',
-          description: component.name || component.description,
-          category: component.category || 'other_charges',
-          quantity: 1,
-          unitPrice: itemTotal,
-          totalPrice: itemTotal,
-          taxable: component.taxable !== false,
-          gstRate: gstRate,
-          gstAmount: gstAmount
-        });
-
-        subtotal += itemTotal;
-        totalGstAmount += gstAmount;
-      });
-    }
-
-    // Add discount as separate line item if present
-    if (sale.discountAmount && sale.discountAmount > 0) {
-      lineItems.push({
-        itemCode: 'DISC',
-        description: 'Discount Applied',
-        category: 'discounts',
-        quantity: 1,
-        unitPrice: -sale.discountAmount,
-        totalPrice: -sale.discountAmount,
-        taxable: false,
-        gstRate: 0,
-        gstAmount: 0
-      });
-      subtotal -= sale.discountAmount;
-    }
-
-    // Calculate financial summary
-    const taxableAmount = lineItems
-      .filter(item => item.taxable)
-      .reduce((sum, item) => sum + item.totalPrice, 0);
+    // Transform cost sheet components to invoice line items. GST is charged on
+    // the value after discount, the same as the cost sheet (utils/invoiceFigures.js).
+    const {
+      lineItems,
+      subtotal,
+      taxableAmount,
+      totalGstAmount,
+      totalAmount,
+    } = buildInvoiceFigures(costSheetSnapshot.components, sale.discountAmount);
 
     // For Indian GST - split between CGST/SGST or IGST
     // Assuming same state transaction for now (CGST + SGST)
@@ -190,7 +151,6 @@ const createInvoiceFromSale = asyncHandler(async (req, res) => {
     const sgstAmount = totalGstAmount / 2;
     const igstAmount = 0; // For inter-state transactions
 
-    const totalAmount = subtotal + totalGstAmount;
     const amountInWords = convertNumberToWords(totalAmount);
 
     // Create invoice data

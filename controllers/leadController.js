@@ -20,6 +20,7 @@ import { createNotification, notifyUsersWithPermission } from '../services/notif
 import { partnerAccessScope } from '../utils/partnerAccessHelper.js';
 import { assertTransition } from '../utils/leadStatusMachine.js';
 import { derivePriorityFromTimeline } from '../utils/leadPriority.js';
+import { phoneMatchPattern, samePhone } from '../utils/phoneMatch.js';
 
 // ─── Cross-org status sync helper ─────────────────────────────────────────
 // When a developer updates a CP-attributed Lead.status (via proposal accept,
@@ -165,6 +166,32 @@ const createLead = asyncHandler(async (req, res) => {
   }
 
   verifyProjectAccess(req, res, project);
+
+  // Duplicate phone check (this interactive endpoint only — the Excel importer,
+  // CP prospect push and voice agent create leads through other paths). The
+  // same number typed differently ("+91 98765 43210" / "9876543210") counts as
+  // the same. The client can go ahead anyway by sending allowDuplicate: true.
+  const allowDuplicate = req.body.allowDuplicate === true || req.body.allowDuplicate === 'true';
+  const phonePattern = allowDuplicate ? null : phoneMatchPattern(phone);
+  if (phonePattern) {
+    const candidates = await Lead.find({
+      organization: req.user.organization,
+      phone: { $regex: phonePattern },
+    }).select('firstName lastName phone').limit(20).lean();
+    const existingLead = candidates.find((c) => samePhone(c.phone, phone));
+    if (existingLead) {
+      return res.status(409).json({
+        success: false,
+        code: 'DUPLICATE_PHONE',
+        message: 'A lead with this phone number already exists.',
+        existingLead: {
+          _id: existingLead._id,
+          firstName: existingLead.firstName,
+          lastName: existingLead.lastName,
+        },
+      });
+    }
+  }
 
   // Create the lead with enhanced fields
   const lead = new Lead({

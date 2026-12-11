@@ -101,10 +101,12 @@ const arrayToMap = (arr, keyField = '_id') => {
  * Returns two filters:
  *   - `pf`  → { project: { $in: [...] } }  for models with a `project` field
  *   - `pidf` → { _id: { $in: [...] } }     for querying the Project model directly
- * If accessibleProjectIds is null/empty, returns empty objects (no filtering).
+ * null/undefined = full access (org owner) → empty objects (no filtering).
+ * An EMPTY ARRAY = access to no projects → filters that match nothing. It must
+ * never be read as "no filter" (that showed every project to a user with none).
  */
 const buildProjectFilter = (accessibleProjectIds) => {
-  if (!accessibleProjectIds || accessibleProjectIds.length === 0) {
+  if (accessibleProjectIds == null) {
     return { pf: {}, pidf: {} };
   }
   const ids = accessibleProjectIds.map(id => toObjectId(id));
@@ -800,7 +802,8 @@ const getLeadershipProjectComparison = async (orgId, period, startDate, endDate,
 
   // Base project query
   const projectQuery = { organization: orgObjectId };
-  if (projectIds && projectIds.length > 0) {
+  // null/undefined = all projects; an array (even an empty one) = only those.
+  if (Array.isArray(projectIds)) {
     projectQuery._id = { $in: projectIds.map(toObjectId) };
   }
 
@@ -1320,4 +1323,4 @@ const buildComparisonHighlights = (projects) => {
 
 // ─── EXPORTS ────────────────────────────────────────────────────────────────────
 
-export { getLeadershipOverview, getLeadershipProjectComparison };
+export { getLeadershipOverview, getLeadershipProjectComparison, buildProjectFilter };

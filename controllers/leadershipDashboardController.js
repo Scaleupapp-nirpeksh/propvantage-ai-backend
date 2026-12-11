@@ -8,6 +8,24 @@ import {
 } from '../services/leadershipDashboardService.js';
 
 /**
+ * Which projects the comparison may show. Pure.
+ *   - full access (org owner): the requested ids, or null (= all projects)
+ *   - otherwise: only accessible ids (intersected with any requested ids).
+ *     A user with access to no projects gets [] (= no projects), never "all".
+ * @param {string[]|null} requestedIds
+ * @param {boolean} hasFullProjectAccess
+ * @param {string[]|null} accessibleProjectIds
+ * @returns {string[]|null}
+ */
+export const resolveComparisonProjectIds = (requestedIds, hasFullProjectAccess, accessibleProjectIds) => {
+  if (hasFullProjectAccess === true) return requestedIds || null;
+  const accessible = (accessibleProjectIds || []).map(String);
+  if (!requestedIds) return accessible;
+  const accessibleSet = new Set(accessible);
+  return requestedIds.filter((id) => accessibleSet.has(String(id)));
+};
+
+/**
  * @desc    Get organization-wide leadership overview KPIs
  * @route   GET /api/leadership/overview
  * @access  Private (dashboard:leadership)
@@ -22,7 +40,10 @@ const getOverview = asyncHandler(async (req, res) => {
     throw new Error('Both startDate and endDate must be provided together');
   }
 
-  const data = await getLeadershipOverview(orgId, period, startDate, endDate, req.accessibleProjectIds);
+  // null = full access (org owner). Anyone else is limited to their accessible
+  // projects — an empty list means no projects, never "all".
+  const overviewProjectIds = req.hasFullProjectAccess === true ? null : (req.accessibleProjectIds || []);
+  const data = await getLeadershipOverview(orgId, period, startDate, endDate, overviewProjectIds);
 
   res.json({
     success: true,
@@ -61,22 +82,18 @@ const getProjectComparison = asyncHandler(async (req, res) => {
 
   // Intersect requested projectIds with accessible ones
   // Org Owner (hasFullProjectAccess) can see all — pass requested IDs as-is or null for all
-  let filteredProjectIds;
-  if (req.hasFullProjectAccess) {
-    filteredProjectIds = projectIdArray || null;
-  } else {
-    const accessibleSet = new Set(req.accessibleProjectIds || []);
-    filteredProjectIds = projectIdArray
-      ? projectIdArray.filter((id) => accessibleSet.has(id))
-      : [...accessibleSet];
-  }
+  const filteredProjectIds = resolveComparisonProjectIds(
+    projectIdArray,
+    req.hasFullProjectAccess,
+    req.accessibleProjectIds
+  );
 
   const data = await getLeadershipProjectComparison(
     orgId,
     period,
     startDate,
     endDate,
-    filteredProjectIds || [],
+    filteredProjectIds, // null = all projects (full access); [] = none
     sortBy
   );
 

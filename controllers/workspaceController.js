@@ -12,6 +12,7 @@ import { runQueryPlan } from '../services/workspace/queryEngine.js';
 import { nlToQueryPlan } from '../services/workspace/nlToQueryPlan.js';
 import { listInsightSources, getInsightSource } from '../services/workspace/insightSources.js';
 import { PERMISSIONS } from '../config/permissions.js';
+import { canViewModule } from '../services/workspace/moduleAccess.js';
 
 // Canonical ViewerContext from the auth-middleware request enhancements.
 // accessibleProjectIds === null means owner (all projects) — preserved as-is.
@@ -21,10 +22,22 @@ const viewerFromReq = (req) => ({
   accessibleProjectIds: req.accessibleProjectIds,
   isOwner: req.isOwner || false,
   permissions: req.userPermissions || [],
+  // Legacy role name — catalogs use it for own-records-only scoping (a Sales
+  // Executive sees only the leads assigned to them, as on GET /api/leads).
+  role: req.user.role || null,
   // Global project switcher (optional): narrows project-scoped modules to one
   // project. The engine intersects this with access, so it can only narrow.
   scopeProjectId: req.body?.scopeProjectId || null,
 });
+
+// A query plan may only be run over a module the viewer is allowed to view
+// (same "view" permission as the module's own list route). 403 otherwise.
+const assertModuleAccess = (module, req, res) => {
+  if (!canViewModule(module, { isOwner: req.isOwner || false, permissions: req.userPermissions || [] })) {
+    res.status(403);
+    throw new Error('You do not have permission to view this data');
+  }
+};
 
 // Strip function-valued descriptor props so the catalog is JSON-safe for the client.
 const serializeCatalog = (catalog) => ({
@@ -127,6 +140,7 @@ export const previewCard = asyncHandler(async (req, res) => {
     res.status(400);
     throw new Error(`Invalid query plan: ${error.message}`);
   }
+  assertModuleAccess(validatedPlan.module, req, res);
   // Use the coerced plan (Joi defaults applied) — not raw body queryPlan.
   const result = await runQueryPlan(validatedPlan, viewerFromReq(req), { renderMode, metricConfig });
   res.json({ success: true, data: result });
@@ -320,6 +334,8 @@ export const getCardData = asyncHandler(async (req, res) => {
     res.json({ success: true, data });
     return;
   }
+  // A shared card never gives a recipient a module they cannot view themselves.
+  assertModuleAccess(card.queryPlan?.module || card.module, req, res);
   // Re-execute under the requester's ViewerContext — sharing can never widen
   // a recipient beyond data they could already see (spec §3.4).
   const result = await runQueryPlan(card.queryPlan, viewerFromReq(req), {

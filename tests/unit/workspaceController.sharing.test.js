@@ -40,7 +40,7 @@ const PROJ_B = new mongoose.Types.ObjectId();
 
 const reqFor = (userId, over = {}) => ({
   user: { _id: userId, organization: ORG, roleRef: { name: 'Sales Manager' } },
-  userPermissions: ['sales:view'], isOwner: false, accessibleProjectIds: [],
+  userPermissions: ['sales:view', 'leads:view'], isOwner: false, accessibleProjectIds: [],
   params: {}, query: {}, body: {}, ...over,
 });
 
@@ -88,6 +88,15 @@ describe('getCardData — recipient-scoped re-execution + 403', () => {
     // renderMode/metricConfig must be taken from the saved card, not the request.
     expect(opts).toEqual({ renderMode: card.renderMode, metricConfig: card.metricConfig });
     expect(res._json.data.rows).toEqual([{ _id: 'a-row' }]);
+  });
+
+  test('SECURITY: a share recipient without the module view permission gets 403, engine NOT called', async () => {
+    mockFindOne.mockResolvedValue(sharedCard()); // a sales card
+    const req = reqFor(RECIP_A, { params: { id: 'cardId' }, userPermissions: ['leads:view'] });
+    const { res, thrown } = await run(getCardData, req);
+    expect(res._status).toBe(403);
+    expect(thrown).toBeInstanceOf(Error);
+    expect(mockRun).not.toHaveBeenCalled();
   });
 
   test('recipient B (shared by role, access=PROJ_B) re-runs under B scope → DIFFERENT rows', async () => {

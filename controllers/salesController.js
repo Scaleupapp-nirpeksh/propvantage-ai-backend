@@ -23,6 +23,7 @@ import {
 import { syncCommissionForSale } from '../services/commissionService.js';
 import { buildSaleAttributionFromLead } from '../services/salesAttributionHelper.js';
 import { createNotification, notifyUsersWithPermission } from '../services/notificationService.js';
+import { buildCancellationApprovalTitle } from '../utils/saleCancellation.js';
 
 /**
  * @desc    Create a new sale (book a unit) - UPDATED for frontend compatibility
@@ -793,6 +794,12 @@ const cancelSale = asyncHandler(async (req, res) => {
       await session.abortTransaction();
       session.endSession();
 
+      // Title shows the unit number and buyer name, never a raw id.
+      const [cancelUnit, cancelLead] = await Promise.all([
+        Unit.findById(sale.unit).select('unitNumber'),
+        sale.lead ? Lead.findById(sale.lead).select('firstName lastName') : null,
+      ]);
+
       await createApprovalRequest({
         organizationId: req.user.organization,
         projectId: sale.project,
@@ -805,7 +812,10 @@ const cancelSale = asyncHandler(async (req, res) => {
           salePriceAtCancellation: sale.salePrice,
         },
         priority: 'High',
-        title: `Cancel sale for unit ${sale.unit}`,
+        title: buildCancellationApprovalTitle({
+          unitNumber: cancelUnit?.unitNumber,
+          buyerName: [cancelLead?.firstName, cancelLead?.lastName].filter(Boolean).join(' '),
+        }),
         description: `Cancellation requested for sale worth ₹${sale.salePrice?.toLocaleString('en-IN')}. Reason: ${reason || 'No reason provided'}`,
       });
 
@@ -822,7 +832,7 @@ const cancelSale = asyncHandler(async (req, res) => {
     const cpPartners = (sale.channelPartnerAttribution?.partners || []).slice();
 
     // Update sale status
-    sale.status = 'cancelled';
+    sale.status = 'Cancelled';
     sale.cancellationReason = reason || 'No reason provided';
     sale.cancelledBy = cancelledBy || req.user._id;
     sale.cancelledAt = new Date();

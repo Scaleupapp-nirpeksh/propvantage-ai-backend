@@ -60,7 +60,7 @@ const ORG = new mongoose.Types.ObjectId();
 const USER = new mongoose.Types.ObjectId();
 const baseReq = (over = {}) => ({
   user: { _id: USER, organization: ORG, roleRef: { name: 'Sales Manager' } },
-  userPermissions: ['sales:view'], userRoleLevel: 30, isOwner: false, accessibleProjectIds: [],
+  userPermissions: ['sales:view', 'leads:view'], userRoleLevel: 30, isOwner: false, accessibleProjectIds: [],
   params: {}, query: {}, body: {}, ...over,
 });
 
@@ -126,6 +126,22 @@ describe('workspaceController — preview', () => {
     expect(ctxArg.isOwner).toBe(false);
     // renderMode and metricConfig must be threaded from the request body.
     expect(optsArg).toEqual({ renderMode: 'metric', metricConfig: { agg: 'count', field: null } });
+  });
+
+  test('SECURITY: POST /preview over a module the viewer may not view → 403, engine NOT called', async () => {
+    const { res, thrown } = await run(previewCard, baseReq({ body: { queryPlan: VALID_PLAN }, userPermissions: ['sales:view'] }));
+    expect(res._status).toBe(403);
+    expect(thrown).toBeInstanceOf(Error);
+    expect(mockRun).not.toHaveBeenCalled();
+  });
+
+  test('POST /preview: an owner needs no module permission; the viewer ctx carries the legacy role', async () => {
+    mockRun.mockResolvedValue({ rows: [], total: 0 });
+    const req = baseReq({ body: { queryPlan: VALID_PLAN }, userPermissions: [], isOwner: true });
+    req.user.role = 'Sales Executive';
+    const { res } = await run(previewCard, req);
+    expect(res._json.success).toBe(true);
+    expect(mockRun.mock.calls[0][1].role).toBe('Sales Executive');
   });
 
   test('POST /preview with a real INVALID plan (empty filters) → 400, engine NOT called', async () => {
