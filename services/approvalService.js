@@ -557,6 +557,15 @@ async function propagateApproval(approvalRequest) {
         const sale = await Sale.findById(entityId);
         if (!sale) break;
 
+        // Same after-cancel steps as the direct path (salesController.cancelSale):
+        // services/saleCancellationService.js (dynamic import to avoid circular deps).
+        const {
+          readCpAttribution,
+          reopenLeadAfterSaleCancellation,
+          cleanUpCommissionAfterSaleCancellation,
+        } = await import('./saleCancellationService.js');
+        const { wasCpAttributed, cpPartners } = readCpAttribution(sale);
+
         sale.status = 'Cancelled';
         sale.cancellationReason = requestData.cancellationReason;
         sale.cancelledBy = approvalRequest.resolvedBy;
@@ -564,9 +573,27 @@ async function propagateApproval(approvalRequest) {
         await sale.save();
 
         await Unit.findByIdAndUpdate(sale.unit, { status: 'available' });
-        if (sale.lead) {
-          await Lead.findByIdAndUpdate(sale.lead, { status: 'Active' });
+
+        // The buyer goes back to 'Negotiating' ('Active' is not a Lead status).
+        // A lead that cannot be saved must not stop the commission clean-up.
+        try {
+          await reopenLeadAfterSaleCancellation(Lead, sale.lead);
+        } catch (leadErr) {
+          console.error(
+            '⚠️ [ApprovalService] Could not move the lead back after cancellation:',
+            leadErr.message
+          );
         }
+
+        await cleanUpCommissionAfterSaleCancellation({
+          sale,
+          wasCpAttributed,
+          cpPartners,
+          actorId: approvalRequest.resolvedBy,
+          actorOrgId: sale.organization,
+          reason: requestData.cancellationReason,
+          logTag: '[ApprovalService:SALE_CANCELLATION]',
+        });
         break;
       }
 

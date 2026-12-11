@@ -21,6 +21,7 @@ import { partnerAccessScope } from '../utils/partnerAccessHelper.js';
 import { assertTransition } from '../utils/leadStatusMachine.js';
 import { derivePriorityFromTimeline } from '../utils/leadPriority.js';
 import { phoneMatchPattern, samePhone } from '../utils/phoneMatch.js';
+import { stripServerOwnedLeadFields } from '../utils/leadInput.js';
 
 // ─── Cross-org status sync helper ─────────────────────────────────────────
 // When a developer updates a CP-attributed Lead.status (via proposal accept,
@@ -194,8 +195,10 @@ const createLead = asyncHandler(async (req, res) => {
   }
 
   // Create the lead with enhanced fields
+  // Fields only the server writes (import keys, scores, CP push links, status
+  // history, attribution approval…) are never taken from the request.
   const lead = new Lead({
-    ...req.body,
+    ...stripServerOwnedLeadFields(req.body, { mode: 'create' }),
     organization: req.user.organization, // Set organization from logged-in user
     // 2026-06 refactor (#12): direct creation is always status 'New' — there is
     // no client-chosen "initial status". (CP-pushed 'pending' leads are created
@@ -516,7 +519,23 @@ const updateLead = asyncHandler(async (req, res) => {
   // The enrichment sub-document is AI-owned: it is managed only by createLead
   // and the /enrich endpoint. Drop any client-supplied enrichment payload so its
   // status/summary/signals cannot be forged through a plain lead update.
-  delete req.body.enrichment;
+  // The same goes for every other server-owned field (organization, scores,
+  // import keys, CP push links, status history…) and for Mongo operators.
+  req.body = stripServerOwnedLeadFields(req.body, { mode: 'update' });
+
+  // Moving a lead to another project: the project must belong to this
+  // organization and the user must have access to it (same checks as create).
+  if (req.body.project && String(req.body.project) !== String(lead.project)) {
+    const newProject = await Project.findOne({
+      _id: req.body.project,
+      organization: req.user.organization,
+    }).select('_id');
+    if (!newProject) {
+      res.status(404);
+      throw new Error('Project not found or you do not have permission to access it.');
+    }
+    verifyProjectAccess(req, res, req.body.project);
+  }
 
   // SP4 — remember the prior status so we can detect a developer-driven
   // status change on a CP-attributed lead (fires cp_lead_status_changed).
@@ -863,7 +882,9 @@ const changeLeadStatus = asyncHandler(async (req, res) => {
  * @access  Private (Management roles)
  */
 const bulkUpdateLeads = asyncHandler(async (req, res) => {
-  const { leadIds, updateData } = req.body;
+  const { leadIds } = req.body;
+  // Server-owned fields cannot be set in bulk either.
+  const updateData = stripServerOwnedLeadFields(req.body.updateData, { mode: 'update' });
 
   if (!leadIds || !Array.isArray(leadIds) || leadIds.length === 0) {
     res.status(400);

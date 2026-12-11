@@ -70,7 +70,9 @@ export const createTemplate = asyncHandler(async (req, res) => {
 
   const data = { ...req.body, organization: req.user.organization, createdBy: req.user._id, updatedBy: req.user._id };
   if (data.schedule?.enabled) {
-    data.schedule.nextRunAt = computeNextRunAt(data.schedule, new Date());
+    // Use the zone that will actually be stored (the model default when the client sent none).
+    const timezone = data.schedule.timezone || ReportTemplate.schema?.path?.('schedule.timezone')?.defaultValue;
+    data.schedule.nextRunAt = computeNextRunAt({ ...data.schedule, timezone }, new Date());
   }
   const template = await ReportTemplate.create(data);
   res.status(201).json({ success: true, data: template, message: 'Report template created' });

@@ -15,6 +15,64 @@ const notFound = (req, res, next) => {
   };
   
   /**
+   * A 4xx status that the error itself asks for, or null.
+   *
+   * Services refuse a request by throwing `new Error('<message for the user>')`
+   * with `err.statusCode = 4xx`. Those messages are written for people and are
+   * safe to show. Errors from HTTP clients and vendor SDKs (OpenAI, Anthropic,
+   * axios, Vapi) also carry a numeric `status`, but their text is technical and
+   * an upstream 401 must never sign our own user out — so `statusCode` is only
+   * trusted on a plain Error (not an SDK subclass), and `status` only when the
+   * error is explicitly marked `expose` (the http-errors / body-parser convention).
+   */
+  const clientStatusFromError = (err) => {
+    if (!err || typeof err !== 'object') return null;
+    const is4xx = (n) => Number.isInteger(n) && n >= 400 && n <= 499;
+    if (err.expose === true) {
+      if (is4xx(err.statusCode)) return err.statusCode;
+      if (is4xx(err.status)) return err.status;
+      return null;
+    }
+    const isPlainError = Object.getPrototypeOf(err) === Error.prototype;
+    return isPlainError && is4xx(err.statusCode) ? err.statusCode : null;
+  };
+
+  /**
+   * Pure: decide the status and message to send for an error.
+   * @param {object} err
+   * @param {number} resStatusCode  status already set on the response (200 if none)
+   * @param {boolean} isProduction
+   * @returns {{ statusCode: number, message: string }}
+   */
+  const resolveErrorResponse = (err, resStatusCode, isProduction) => {
+    // A status the controller already set wins. Otherwise honour a 4xx the error
+    // carries; anything else is a server fault.
+    let statusCode;
+    if (resStatusCode && resStatusCode !== 200) statusCode = resStatusCode;
+    else statusCode = clientStatusFromError(err) ?? 500;
+    let message = err?.message;
+
+    // Specific check for Mongoose CastError (e.g., invalid ObjectId)
+    if (err?.name === 'CastError' && err?.kind === 'ObjectId') {
+      statusCode = 404;
+      message = 'Resource not found';
+    }
+
+    // Mongoose validation errors — return field-level details without internals
+    if (err?.name === 'ValidationError' && err?.errors) {
+      statusCode = 400;
+      message = Object.values(err.errors).map(e => e.message).join('; ');
+    }
+
+    // Never expose internal error details in production
+    if (isProduction && statusCode === 500) {
+      message = 'Internal server error';
+    }
+
+    return { statusCode, message };
+  };
+
+  /**
    * General-purpose error handling middleware.
    * This catches all errors passed via next(error).
    * It sends a structured JSON response with the error message and, in development mode, the stack trace.
@@ -24,37 +82,18 @@ const notFound = (req, res, next) => {
    * @param {function} next - Express next middleware function.
    */
   const errorHandler = (err, req, res, next) => {
-    // Sometimes an error might come in with a 200 status code, so we set it to 500 if it's not an error status.
-    let statusCode = res.statusCode === 200 ? 500 : res.statusCode;
-    let message = err.message;
-
-    // Specific check for Mongoose CastError (e.g., invalid ObjectId)
-    if (err.name === 'CastError' && err.kind === 'ObjectId') {
-      statusCode = 404;
-      message = 'Resource not found';
-    }
-
-    // Mongoose validation errors — return field-level details without internals
-    if (err.name === 'ValidationError') {
-      statusCode = 400;
-      message = Object.values(err.errors).map(e => e.message).join('; ');
-    }
+    const isProduction = process.env.NODE_ENV === 'production';
+    const { statusCode, message } = resolveErrorResponse(err, res.statusCode, isProduction);
 
     // Log server errors so they are visible in pm2 logs (the response stays generic in prod).
     if (statusCode >= 500) {
       console.error(`[errorHandler] ${statusCode} ${req.method} ${req.originalUrl} ::`, err.stack || err.message);
     }
 
-    // Never expose internal error details in production
-    if (process.env.NODE_ENV === 'production' && statusCode === 500) {
-      message = 'Internal server error';
-    }
-
     res.status(statusCode).json({
       message: message,
-      stack: process.env.NODE_ENV === 'production' ? null : err.stack,
+      stack: isProduction ? null : err.stack,
     });
   };
   
-  export { notFound, errorHandler };
-  
+  export { notFound, errorHandler, resolveErrorResponse, clientStatusFromError };

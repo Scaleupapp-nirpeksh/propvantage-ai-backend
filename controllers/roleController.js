@@ -4,7 +4,7 @@
 import asyncHandler from 'express-async-handler';
 import Role from '../models/roleModel.js';
 import User from '../models/userModel.js';
-import { ALL_PERMISSIONS, PERMISSION_GROUPS } from '../config/permissions.js';
+import { ALL_PERMISSIONS, PERMISSION_GROUPS, findInvalidPermissions } from '../config/permissions.js';
 
 /**
  * @desc    Get all roles for the user's organization
@@ -170,7 +170,13 @@ const updateRole = asyncHandler(async (req, res) => {
   const { name, description, level, permissions } = req.body;
 
   if (permissions) {
-    const invalidPerms = permissions.filter((p) => !ALL_PERMISSIONS.includes(p));
+    if (!Array.isArray(permissions)) {
+      res.status(400);
+      throw new Error('Permissions must be a list');
+    }
+    // Strings this role already holds stay allowed even if they are no longer in
+    // the catalog (legacy permissions) — otherwise the role could never be saved again.
+    const invalidPerms = findInvalidPermissions(permissions, role.permissions);
     if (invalidPerms.length > 0) {
       res.status(400);
       throw new Error(`Invalid permissions: ${invalidPerms.join(', ')}`);

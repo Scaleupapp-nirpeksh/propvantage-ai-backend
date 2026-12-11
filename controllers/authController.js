@@ -16,6 +16,7 @@ import { seedChannelPartnerRoles } from '../data/defaultChannelPartnerRoles.js';
 import { logAuditEvent } from '../utils/auditLogger.js';
 import { CP_CATEGORIES } from '../config/permissions.js';
 import { claimExternalDeveloper } from '../services/externalDeveloperService.js';
+import { isDeactivatedUser, DEACTIVATED_MESSAGE } from '../utils/accountStatus.js';
 
 const REFRESH_TOKEN_EXPIRY_DAYS = 7;
 
@@ -294,6 +295,21 @@ const loginUser = asyncHandler(async (req, res) => {
 
     res.status(401);
     throw new Error('Invalid email or password');
+  }
+
+  // 4b. A deactivated account cannot sign in. Checked only after the password
+  //     matched, so the answer says nothing to someone guessing passwords.
+  if (isDeactivatedUser(user)) {
+    logAuditEvent({
+      action: 'LOGIN_FAILED',
+      severity: 'warn',
+      message: `Login attempt on deactivated account: ${email}`,
+      actor: { userId: user._id, email },
+      organization: user.organization,
+      req,
+    });
+    res.status(401);
+    throw new Error(DEACTIVATED_MESSAGE);
   }
 
   // 5. Successful login — reset lockout counters

@@ -116,6 +116,32 @@ const buildProjectFilter = (accessibleProjectIds) => {
   };
 };
 
+/**
+ * Pipeline stages that keep only the commission records of bookings in the
+ * allowed projects. A CommissionRecord has no `project` field of its own — its
+ * project is its booking's (`sale` → Sale.project) — so the `pf` filter cannot
+ * be put straight into its $match (that matched nothing, and showed zero
+ * commission to everyone who is limited to certain projects).
+ *
+ * @param {object} pf  `pf` from buildProjectFilter: {} or { project: { $in: [...] } }
+ * @returns {object[]} [] when there is no project limit
+ */
+const buildCommissionProjectStages = (pf = {}) => {
+  if (!pf || pf.project === undefined) return [];
+  return [
+    {
+      $lookup: {
+        from: 'sales',
+        localField: 'sale',
+        foreignField: '_id',
+        as: '_scopeSale',
+      },
+    },
+    { $match: { '_scopeSale.project': pf.project } },
+    { $project: { _scopeSale: 0 } },
+  ];
+};
+
 // ─── OVERVIEW: 8 PARALLEL SUB-FUNCTIONS ─────────────────────────────────────────
 
 /**
@@ -553,7 +579,8 @@ const aggregateChannelPartner = async (orgId, pf = {}) => {
     const orgObjectId = toObjectId(orgId);
 
     const result = await CommissionRecord.aggregate([
-      { $match: { organization: orgObjectId, status: { $ne: 'cancelled' }, ...pf } },
+      { $match: { organization: orgObjectId, status: { $ne: 'cancelled' } } },
+      ...buildCommissionProjectStages(pf),
       {
         $addFields: {
           paidAmount: {
@@ -1323,4 +1350,4 @@ const buildComparisonHighlights = (projects) => {
 
 // ─── EXPORTS ────────────────────────────────────────────────────────────────────
 
-export { getLeadershipOverview, getLeadershipProjectComparison, buildProjectFilter };
+export { getLeadershipOverview, getLeadershipProjectComparison, buildProjectFilter, buildCommissionProjectStages };

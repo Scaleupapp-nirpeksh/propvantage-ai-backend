@@ -46,11 +46,15 @@ describe('buildInvoiceFigures — GST on the discounted value', () => {
     ];
     const f = buildInvoiceFigures(components, 1000000);
     expect(f.totalGstAmount).toBe(450000);       // was 5,00,000 before the fix
-    expect(f.subtotal).toBe(9000000);
+    // Lines stay at the price before discount (never negative); the discount
+    // is held in the summary: subtotal - discount + GST = total.
+    expect(f.subtotal).toBe(10000000);
+    expect(f.discountAmount).toBe(1000000);
     expect(f.taxableAmount).toBe(9000000);
     expect(f.totalAmount).toBe(9450000);         // equals the booking price
-    expect(f.lineItems.map((l) => l.gstAmount)).toEqual([405000, 45000, 0]);
-    expect(f.lineItems[2]).toMatchObject({ itemCode: 'DISC', totalPrice: -1000000, taxable: false });
+    expect(f.lineItems.map((l) => l.gstAmount)).toEqual([405000, 45000]);
+    expect(f.lineItems.map((l) => l.totalPrice)).toEqual([9000000, 1000000]);
+    expect(f.lineItems.some((l) => l.category === 'discounts')).toBe(false);
   });
 
   test('older cost sheets with no stored GST: discount is spread over taxable lines', () => {
@@ -62,7 +66,8 @@ describe('buildInvoiceFigures — GST on the discounted value', () => {
     const f = buildInvoiceFigures(components, 1000000);
     expect(f.totalGstAmount).toBeCloseTo(450000, 6);
     expect(f.taxableAmount).toBe(9000000);
-    expect(f.subtotal).toBe(9050000);
+    expect(f.subtotal).toBe(10050000);
+    expect(f.discountAmount).toBe(1000000);
     expect(f.totalAmount).toBeCloseTo(9500000, 6);
   });
 
@@ -74,10 +79,10 @@ describe('buildInvoiceFigures — GST on the discounted value', () => {
     expect(f.totalAmount).toBe(1050000);
   });
 
-  test('lines + GST always add up to the total (the accounting connector checks this)', () => {
+  test('lines - discount + GST always add up to the total (the accounting connector checks this)', () => {
     const f = buildInvoiceFigures([{ name: 'Base', amount: 700000, gstRate: 12 }, { name: 'Club', amount: 300000, gstRate: 18 }], 123456);
     const linesTotal = f.lineItems.reduce((s, l) => s + l.totalPrice, 0);
-    expect(linesTotal + f.totalGstAmount).toBeCloseTo(f.totalAmount, 6);
+    expect(linesTotal - f.discountAmount + f.totalGstAmount).toBeCloseTo(f.totalAmount, 6);
   });
 
   test('missing components and a discount larger than the taxable value do not go negative on GST', () => {

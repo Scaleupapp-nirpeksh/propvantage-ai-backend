@@ -1667,7 +1667,7 @@ const functionImplementations = {
     if (projectIds.length === 0) {
       const all = await Project.find({
         organization: user.organization,
-        ...(accessibleProjectIds && accessibleProjectIds.length > 0
+        ...(accessibleProjectIds
           ? { _id: { $in: accessibleProjectIds.map((id) => new mongoose.Types.ObjectId(id)) } }
           : {}),
       }).select('_id').lean();
@@ -1675,8 +1675,9 @@ const functionImplementations = {
     }
 
     // Scope to accessible projects (null = full access, e.g. Org Owner).
-    if (accessibleProjectIds && accessibleProjectIds.length > 0) {
-      projectIds = projectIds.filter((pid) => accessibleProjectIds.includes(pid.toString()));
+    // An empty list means no projects at all, never "no filter".
+    if (accessibleProjectIds) {
+      projectIds = projectIds.filter((pid) => accessibleProjectIds.map(String).includes(pid.toString()));
     }
 
     // De-duplicate.

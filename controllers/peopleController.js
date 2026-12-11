@@ -24,6 +24,7 @@
 import asyncHandler from 'express-async-handler';
 import mongoose from 'mongoose';
 import { listForUserId } from '../services/people/reflectionService.js';
+import { reflectionsForViewer } from '../services/people/reflectionVisibility.js';
 import {
   getMemberDashboard,
   getTeamDashboard,
@@ -296,7 +297,9 @@ export const getMemberReflections = asyncHandler(async (req, res) => {
   const { userId } = req.params;
   await assertCanView(req.user, userId);
   const reflections = await listForUserId(req.user.organization, userId, 12);
-  res.json({ success: true, data: reflections });
+  // A note that has not been sent yet is the author's working copy: others see
+  // that it exists (status) but not the answers written so far.
+  res.json({ success: true, data: reflectionsForViewer(reflections, req.user._id) });
 });
 
 // ─── ADMIN HANDLERS ───────────────────────────────────────────────

@@ -16,68 +16,12 @@ import {
   checkApprovalRequired,
   createApprovalRequest,
 } from '../services/approvalService.js';
-import { buildInvoiceFigures } from '../utils/invoiceFigures.js';
+import { buildInvoiceFigures, readCostSheetForInvoice } from '../utils/invoiceFigures.js';
+import { rupeesInWords } from '../utils/rupeesInWords.js';
+import { httpErrorStatus } from '../utils/httpErrorStatus.js';
 
-/**
- * Helper function to convert number to words for Indian currency
- */
-const convertNumberToWords = (num) => {
-  const ones = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'];
-  const teens = ['Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
-  const tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
-  const numberGroups = ['', 'Thousand', 'Lakh', 'Crore'];
-
-  if (num === 0) return 'Zero Rupees Only';
-
-  const convertHundreds = (n) => {
-    let result = '';
-    if (n >= 100) {
-      result += ones[Math.floor(n / 100)] + ' Hundred ';
-      n %= 100;
-    }
-    if (n >= 20) {
-      result += tens[Math.floor(n / 10)] + ' ';
-      n %= 10;
-    } else if (n >= 10) {
-      result += teens[n - 10] + ' ';
-      n = 0;
-    }
-    if (n > 0) {
-      result += ones[n] + ' ';
-    }
-    return result;
-  };
-
-  const integerPart = Math.floor(num);
-  const decimalPart = Math.round((num - integerPart) * 100);
-
-  let result = '';
-  let crores = Math.floor(integerPart / 10000000);
-  let lakhs = Math.floor((integerPart % 10000000) / 100000);
-  let thousandGroup = Math.floor((integerPart % 100000) / 1000);
-  let hundreds = integerPart % 1000;
-
-  if (crores > 0) {
-    result += convertHundreds(crores) + 'Crore ';
-  }
-  if (lakhs > 0) {
-    result += convertHundreds(lakhs) + 'Lakh ';
-  }
-  if (thousands > 0) {
-    result += convertHundreds(thousands) + 'Thousand ';
-  }
-  if (hundreds > 0) {
-    result += convertHundreds(hundreds);
-  }
-
-  result += 'Rupees';
-  
-  if (decimalPart > 0) {
-    result += ' and ' + convertHundreds(decimalPart) + 'Paise';
-  }
-  
-  return result.trim() + ' Only';
-};
+// Amount in words for Indian currency (utils/rupeesInWords.js).
+const convertNumberToWords = rupeesInWords;
 
 /**
  * @desc    Create invoice from sale
@@ -135,15 +79,29 @@ const createInvoiceFromSale = asyncHandler(async (req, res) => {
       throw new Error('Cost sheet not available for this sale');
     }
 
-    // Transform cost sheet components to invoice line items. GST is charged on
-    // the value after discount, the same as the cost sheet (utils/invoiceFigures.js).
+    // Read the lines from whatever the booking stores: the booking screen's
+    // `components`, or the server's own `costBreakdown` (utils/invoiceFigures.js).
+    const sheet = readCostSheetForInvoice(costSheetSnapshot, sale.discountAmount);
+    if (sheet.components.length === 0) {
+      res.status(400);
+      throw new Error('This booking has no itemised cost sheet, so there are no charges to put on an invoice');
+    }
+
+    // Lines are stored before discount; the discount goes in the summary.
+    // GST is charged on the value after discount, the same as the cost sheet.
     const {
       lineItems,
       subtotal,
+      discountAmount,
       taxableAmount,
       totalGstAmount,
       totalAmount,
-    } = buildInvoiceFigures(costSheetSnapshot.components, sale.discountAmount);
+    } = buildInvoiceFigures(sheet.components, sheet.discountAmount);
+
+    if (totalAmount < 0) {
+      res.status(400);
+      throw new Error('The discount on this booking is more than its charges');
+    }
 
     // For Indian GST - split between CGST/SGST or IGST
     // Assuming same state transaction for now (CGST + SGST)
@@ -168,7 +126,7 @@ const createInvoiceFromSale = asyncHandler(async (req, res) => {
       lineItems: lineItems,
       financialSummary: {
         subtotal: subtotal,
-        discountAmount: sale.discountAmount || 0,
+        discountAmount: discountAmount,
         taxableAmount: taxableAmount,
         cgstAmount: cgstAmount,
         sgstAmount: sgstAmount,
@@ -217,7 +175,9 @@ const createInvoiceFromSale = asyncHandler(async (req, res) => {
 
   } catch (error) {
     console.error('❌ Error creating invoice:', error.message);
-    res.status(400);
+    // Keep the real status (404 not found, 403 no access, 400 bad request);
+    // only an unexpected failure is a 500.
+    res.status(httpErrorStatus(error, res.statusCode));
     throw new Error(`Failed to create invoice: ${error.message}`);
   }
 });
@@ -566,7 +526,9 @@ const updateInvoice = asyncHandler(async (req, res) => {
     if (updateData.lineItems) {
       const subtotal = updateData.lineItems.reduce((sum, item) => sum + item.totalPrice, 0);
       const totalGstAmount = updateData.lineItems.reduce((sum, item) => sum + item.gstAmount, 0);
-      const totalAmount = subtotal + totalGstAmount;
+      // The discount is held in the summary, not as a line, so it still comes off.
+      const discountAmount = invoice.financialSummary.discountAmount || 0;
+      const totalAmount = subtotal - discountAmount + totalGstAmount;
 
       invoice.financialSummary.subtotal = subtotal;
       invoice.financialSummary.totalGstAmount = totalGstAmount;

@@ -315,8 +315,9 @@ export const buildCustomerBody = (mapping, lead, externalId) => {
 
 /**
  * @returns {{ body: object, expectedTotal: number }}
- * Throws if the invoice's own lines do not add up to its stated total: a
- * record that is inconsistent in PropVantage is not sent on to the books.
+ * Throws if the invoice's own lines, less its discount, plus GST do not add up
+ * to its stated total: a record that is inconsistent in PropVantage is not
+ * sent on to the books.
  */
 export const buildInvoiceBody = (mapping, invoice, customerRemoteId, externalId) => {
   requireMapping(mapping);
@@ -338,10 +339,27 @@ export const buildInvoiceBody = (mapping, invoice, customerRemoteId, externalId)
   const gst = round2(summary.totalGstAmount);
   const expectedTotal = round2(summary.totalAmount);
 
-  if (Math.abs(linesTotal + gst - expectedTotal) > TOTAL_TOLERANCE) {
+  // PropVantage keeps a discount in the invoice summary, not as a line (lines
+  // are never negative). It is sent as one negative line on the Discounts item.
+  // An invoice that already carries its discount as a line, or whose lines and
+  // GST already equal its total, is sent exactly as before.
+  const discountInLines = sourceLines.some((l) => l.category === 'discounts' || round2(l.totalPrice) < 0);
+  const addsUpAsIs = Math.abs(linesTotal + gst - expectedTotal) <= TOTAL_TOLERANCE;
+  const discount = discountInLines || addsUpAsIs ? 0 : Math.max(0, round2(summary.discountAmount));
+
+  if (Math.abs(linesTotal - discount + gst - expectedTotal) > TOTAL_TOLERANCE) {
     throw new AccountingError(
-      `This invoice does not add up in PropVantage: its lines come to ${rupees(linesTotal)} and GST to ${rupees(gst)}, but its total is ${rupees(expectedTotal)}. Correct the invoice, then press Retry.`
+      `This invoice does not add up in PropVantage: its lines come to ${rupees(linesTotal)}${discount > 0 ? `, less a discount of ${rupees(discount)},` : ''} and GST to ${rupees(gst)}, but its total is ${rupees(expectedTotal)}. Correct the invoice, then press Retry.`
     );
+  }
+  if (discount > 0) {
+    lines.push({
+      item: { id: mapping.items.discounts || mapping.items.default },
+      description: 'Discount',
+      quantity: 1,
+      rate: -discount,
+      amount: -discount,
+    });
   }
   if (expectedTotal < 0) {
     throw new AccountingError('This invoice has a negative total. Credit notes are not sent to NetSuite yet.');

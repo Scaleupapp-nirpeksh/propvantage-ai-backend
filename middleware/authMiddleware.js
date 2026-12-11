@@ -6,6 +6,7 @@ import asyncHandler from 'express-async-handler';
 import User from '../models/userModel.js';
 import Organization from '../models/organizationModel.js';
 import ProjectAssignment from '../models/projectAssignmentModel.js';
+import { isDeactivatedUser, DEACTIVATED_MESSAGE } from '../utils/accountStatus.js';
 
 /**
  * @desc    Middleware to protect routes by verifying JWT.
@@ -13,6 +14,7 @@ import ProjectAssignment from '../models/projectAssignmentModel.js';
  */
 const protect = asyncHandler(async (req, res, next) => {
   let token;
+  let deactivated = false;
 
   if (
     req.headers.authorization &&
@@ -33,6 +35,12 @@ const protect = asyncHandler(async (req, res, next) => {
       if (!req.user) {
         res.status(401);
         throw new Error('Not authorized, user not found');
+      }
+
+      // A deactivated account cannot keep working on a token issued earlier.
+      if (isDeactivatedUser(req.user)) {
+        deactivated = true;
+        throw new Error(DEACTIVATED_MESSAGE);
       }
 
       // Attach convenience properties for permission checks
@@ -75,6 +83,10 @@ const protect = asyncHandler(async (req, res, next) => {
       next();
     } catch (error) {
       res.status(401);
+      if (deactivated) {
+        req.user = undefined;
+        throw new Error(DEACTIVATED_MESSAGE);
+      }
       throw new Error('Not authorized, token failed');
     }
   }

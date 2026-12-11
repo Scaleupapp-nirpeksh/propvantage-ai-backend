@@ -4,6 +4,7 @@
 import crypto from 'crypto';
 import asyncHandler from 'express-async-handler';
 import RefreshToken from '../models/refreshTokenModel.js';
+import User from '../models/userModel.js';
 import {
   generateAccessToken,
   generateRefreshTokenValue,
@@ -11,6 +12,7 @@ import {
   clearRefreshCookie,
 } from '../utils/generateToken.js';
 import { logAuditEvent } from '../utils/auditLogger.js';
+import { isDeactivatedUser, DEACTIVATED_MESSAGE } from '../utils/accountStatus.js';
 
 const REFRESH_TOKEN_EXPIRY_DAYS = 7;
 
@@ -65,6 +67,18 @@ const refreshTokenHandler = asyncHandler(async (req, res) => {
     clearRefreshCookie(res);
     res.status(401);
     throw new Error('Refresh token expired');
+  }
+
+  // A deactivated account gets no new access token; end its sessions.
+  const tokenOwner = await User.findById(storedToken.user).select('isActive').lean();
+  if (isDeactivatedUser(tokenOwner)) {
+    await RefreshToken.updateMany(
+      { family: storedToken.family },
+      { isRevoked: true, revokedAt: new Date() }
+    );
+    clearRefreshCookie(res);
+    res.status(401);
+    throw new Error(DEACTIVATED_MESSAGE);
   }
 
   // Rotate: revoke old token, create new one in the same family

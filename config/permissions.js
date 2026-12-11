@@ -283,6 +283,10 @@ export const PERMISSIONS = {
   INTEGRATIONS: {
     MANAGE: 'integrations:manage',
   },
+  // ─── SUPPORT (email-to-ticket helpdesk) ──────────────
+  SUPPORT: {
+    CONFIGURE: 'support:configure', // helpdesk set-up: test ingestion (supportController.ingestTest)
+  },
 };
 
 export const ALL_PERMISSIONS = Object.values(PERMISSIONS).flatMap((group) =>
@@ -331,6 +335,19 @@ export const CP_PERMISSIONS = {
     VIEW:   'cp_commission_invoices:view',
     MANAGE: 'cp_commission_invoices:manage',
   },
+};
+
+/**
+ * Permissions in `requested` that may not be saved on a role: anything outside
+ * the catalog, except strings the role already holds. A role that carries an
+ * old/unlisted permission must stay editable; nobody may ADD an unknown one.
+ * @param {string[]} requested
+ * @param {string[]} [alreadyHeld]  the role's current permissions (update only)
+ * @returns {string[]}
+ */
+export const findInvalidPermissions = (requested = [], alreadyHeld = []) => {
+  const held = new Set(alreadyHeld || []);
+  return (requested || []).filter((p) => !ALL_PERMISSIONS.includes(p) && !held.has(p));
 };
 
 // Flat list of every CP permission — used to seed the CP Owner role.

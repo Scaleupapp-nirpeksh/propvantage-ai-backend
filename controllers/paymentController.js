@@ -8,6 +8,7 @@ import PaymentTransaction from '../models/paymentTransactionModel.js';
 import Project from '../models/projectModel.js';
 import Sale from '../models/salesModel.js';
 import { verifyProjectAccess, projectAccessFilter } from '../utils/projectAccessHelper.js';
+import { accessibleProjectSet } from '../utils/accessibleProjectSet.js';
 import {
   createPaymentPlan,
   updatePaymentTransaction,
@@ -575,8 +576,10 @@ const getOverduePayments = asyncHandler(async (req, res) => {
     // which entered this branch). Org Owners never hit the branch because
     // they have no project-scope limit, which is why the bug went unnoticed
     // until a Sales Head / Project Director tried the page.
-    if (req.accessibleProjectIds && req.accessibleProjectIds.length > 0) {
-      const accessibleSet = new Set(req.accessibleProjectIds.map(id => id.toString()));
+    // null = every project (owner): no filter. An empty list = no projects:
+    // nothing is shown (it used to be read as "no filter").
+    const accessibleSet = accessibleProjectSet(req.accessibleProjectIds);
+    if (accessibleSet) {
       report.customerGroups = (report.customerGroups || []).filter((entry) =>
         entry.project && accessibleSet.has(entry.project._id?.toString())
       );
@@ -608,9 +611,10 @@ const getPaymentsDueToday = asyncHandler(async (req, res) => {
   try {
     let dueToday = await Installment.getDueInstallments(req.user.organization);
 
-    // Filter by accessible projects
-    if (req.accessibleProjectIds && req.accessibleProjectIds.length > 0) {
-      const accessibleSet = new Set(req.accessibleProjectIds.map(id => id.toString()));
+    // Filter by accessible projects. null = every project (owner): no filter.
+    // An empty list = no projects: nothing is shown.
+    const accessibleSet = accessibleProjectSet(req.accessibleProjectIds);
+    if (accessibleSet) {
       dueToday = dueToday.filter(inst =>
         inst.project && accessibleSet.has(inst.project._id?.toString())
       );
