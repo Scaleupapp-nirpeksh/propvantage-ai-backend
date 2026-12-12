@@ -325,8 +325,10 @@ describe('after a booking is cancelled (both the direct and the approved path)',
 
     const paid = { status: 'partially_paid', payouts: [{ status: 'paid' }, { status: 'pending' }], history: [] };
     expect(applySaleCancellationToCommissionRecord(paid, { actorId: 'u' })).toBe('flagged');
-    expect(paid.status).toBe('partially_paid'); // left for a person to reconcile
-    expect(paid.history[0].action).toBe('sale_cancelled_paid_payout_warning');
+    // The unpaid part is cancelled; the paid amount goes to "to recover"
+    // (tests/unit/cpMoneyFaults.test.js).
+    expect(paid.status).toBe('cancelled');
+    expect(paid.history[0].action).toBe('sale_cancelled_paid_commission_to_recover');
 
     const already = { status: 'cancelled', payouts: [], history: [] };
     expect(applySaleCancellationToCommissionRecord(already, { actorId: 'u' })).toBe('unchanged');
@@ -360,11 +362,11 @@ describe('after a booking is cancelled (both the direct and the approved path)',
       actorId: 'approver', actorOrgId: 'dev-org', reason: 'Buyer withdrew',
     }, deps);
 
-    expect(outcome).toEqual({ invoicesCancelled: 2, recordsCancelled: 1, recordsFlagged: 1, notified: true });
+    expect(outcome).toEqual({ invoicesCancelled: 2, recordsCancelled: 1, recordsFlagged: 1, recoveriesCreated: 0, notified: true });
     expect(deps.CommissionInvoice.find).toHaveBeenCalledWith({ sale: 'sale-1', status: { $in: ['draft', 'submitted', 'approved'] } });
     expect(deps.invoices.map((i) => i.status)).toEqual(['cancelled', 'cancelled']);
     expect(deps.invoices[0].history[0]).toMatchObject({ by: 'approver', byOrg: 'dev-org' });
-    expect(deps.records.map((r) => r.status)).toEqual(['cancelled', 'partially_paid']);
+    expect(deps.records.map((r) => r.status)).toEqual(['cancelled', 'cancelled']);
     deps.records.forEach((r) => expect(r.save).toHaveBeenCalledTimes(1));
 
     expect(deps.createNotification).toHaveBeenCalledWith(expect.objectContaining({
@@ -379,7 +381,7 @@ describe('after a booking is cancelled (both the direct and the approved path)',
   test('direct booking (no channel partner): nothing is touched', async () => {
     const deps = makeDeps();
     const outcome = await cleanUpCommissionAfterSaleCancellation({ sale, wasCpAttributed: false, cpPartners: [], actorId: 'u', actorOrgId: 'o' }, deps);
-    expect(outcome).toEqual({ invoicesCancelled: 0, recordsCancelled: 0, recordsFlagged: 0, notified: false });
+    expect(outcome).toEqual({ invoicesCancelled: 0, recordsCancelled: 0, recordsFlagged: 0, recoveriesCreated: 0, notified: false });
     expect(deps.CommissionInvoice.find).not.toHaveBeenCalled();
     expect(deps.CommissionRecord.find).not.toHaveBeenCalled();
     expect(deps.notifyUsersWithPermission).not.toHaveBeenCalled();

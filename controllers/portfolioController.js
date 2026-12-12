@@ -7,6 +7,12 @@ import mongoose from 'mongoose';
 import Organization from '../models/organizationModel.js';
 import Project from '../models/projectModel.js';
 import { getDeveloperPortfolio } from '../services/portfolioService.js';
+import Partnership from '../models/partnershipModel.js';
+import {
+  portfolioAccessLevel,
+  portfolioForViewer,
+  PORTFOLIO_REFUSAL,
+} from '../utils/cpProjectAccess.js';
 
 // GET /api/portfolio/profile — the caller's own org public profile.
 export const getMyPortfolioProfile = asyncHandler(async (req, res) => {
@@ -74,16 +80,46 @@ export const updateProjectPortfolio = asyncHandler(async (req, res) => {
   res.json({ success: true, data: { id: project._id, portfolio: project.portfolio } });
 });
 
-// GET /api/portfolio/view/:organizationId — the computed portfolio for any developer org.
+// GET /api/portfolio/view/:organizationId — a developer's portfolio, shaped for
+// whoever is asking:
+//   - the developer's own team: everything
+//   - a channel partner with an active partnership: everything, for the
+//     projects that partnership covers
+//   - any other channel partner: a short summary, no unit counts
+//   - anyone else: refused
 export const getPortfolioView = asyncHandler(async (req, res) => {
-  if (!mongoose.isValidObjectId(req.params.organizationId)) {
+  const developerOrgId = req.params.organizationId;
+  if (!mongoose.isValidObjectId(developerOrgId)) {
     res.status(400);
     throw new Error('We could not find that organisation.');
   }
-  const portfolio = await getDeveloperPortfolio(req.params.organizationId);
+
+  const callerOrgId = req.user.organization;
+  const isOwnOrg = String(callerOrgId) === String(developerOrgId);
+  const callerOrg = isOwnOrg
+    ? null
+    : await Organization.findById(callerOrgId).select('type').lean();
+  const partnership = callerOrg?.type === 'channel_partner'
+    ? await Partnership.findOne({ developerOrg: developerOrgId, channelPartnerOrg: callerOrgId })
+        .select('developerOrg channelPartnerOrg status projects')
+        .lean()
+    : null;
+
+  const level = portfolioAccessLevel({
+    callerOrgId,
+    callerOrgType: callerOrg?.type,
+    developerOrgId,
+    partnership,
+  });
+  if (level === 'none') {
+    res.status(403);
+    throw new Error(PORTFOLIO_REFUSAL);
+  }
+
+  const portfolio = await getDeveloperPortfolio(developerOrgId);
   if (!portfolio) {
     res.status(404);
     throw new Error('Developer portfolio not found');
   }
-  res.json({ success: true, data: portfolio });
+  res.json({ success: true, data: portfolioForViewer(portfolio, level, partnership) });
 });

@@ -17,10 +17,15 @@ import {
   getCommissionRuleById,
   updateCommissionRule,
   getCommissionRecords,
-  markPayoutPaid,
   editSaleAttribution,
   getChannelPartnerDashboard,
 } from '../controllers/channelPartnerController.js';
+import {
+  payPayout,
+  listRecoveries,
+  recoverRecovery,
+  writeOffRecovery,
+} from '../controllers/commissionPaymentController.js';
 
 const router = express.Router();
 
@@ -53,7 +58,28 @@ router.get(
 router.put(
   '/commission-records/:id/payouts/:index/pay',
   hasPermission(PERMISSIONS.CHANNEL_PARTNERS.MANAGE_COMMISSIONS),
-  markPayoutPaid
+  // Goes through services/commissionPaymentService.js — the same place invoice
+  // payments are applied — and is refused while the channel partner has sent
+  // an invoice for the commission (a draft does not block), so the same
+  // commission cannot be paid twice.
+  payPayout
+);
+
+// ─── Commission to recover (paid, then the booking was cancelled) ──
+router.get(
+  '/commission-recoveries',
+  hasPermission(PERMISSIONS.CHANNEL_PARTNERS.VIEW),
+  listRecoveries
+);
+router.post(
+  '/commission-recoveries/:id/recover',
+  hasPermission(PERMISSIONS.CHANNEL_PARTNERS.MANAGE_COMMISSIONS),
+  recoverRecovery
+);
+router.post(
+  '/commission-recoveries/:id/write-off',
+  hasPermission(PERMISSIONS.CHANNEL_PARTNERS.WRITE_OFF_COMMISSION_RECOVERY),
+  writeOffRecovery
 );
 
 // ─── Performance dashboard ──────────────────────────────────

@@ -21,6 +21,28 @@ import {
   notifyPartnership,
 } from '../services/partnershipService.js';
 import { CP_PERMISSIONS, PERMISSIONS, CP_CATEGORIES } from '../config/permissions.js';
+import {
+  INVITE_MESSAGES,
+  inviteLookupDecision,
+  inviteClaimDecision,
+  inviteState,
+  inviteExpiresAt,
+} from '../utils/cpInvite.js';
+
+// An invite past its 14 days is written down as expired the first time anyone
+// notices, so the developer's list shows it truthfully. Never blocks the reply.
+const markInviteExpiredIfDue = async (record) => {
+  const invite = record?.platformInvite;
+  if (!invite || invite.status !== 'pending' || inviteState(invite) !== 'expired') return;
+  try {
+    await ChannelPartner.updateOne(
+      { _id: record._id, 'platformInvite.status': 'pending' },
+      { $set: { 'platformInvite.status': 'expired' } }
+    );
+  } catch (err) {
+    console.warn('[partnership invite] could not mark the invite expired:', err?.message);
+  }
+};
 
 const PENDING_CAP = parseInt(process.env.CP_MAX_PENDING_APPLICATIONS, 10) || 10;
 
@@ -33,14 +55,14 @@ const validateCommissionTerms = (ct) => {
     return { ok: false, message: 'Commission terms are required' };
   }
   if (!['percentage', 'flat'].includes(ct.type)) {
-    return { ok: false, message: 'Commission terms type must be "percentage" or "flat"' };
+    return { ok: false, message: 'Choose whether the commission is a percentage or a fixed amount.' };
   }
   const value = Number(ct.value);
   if (!Number.isFinite(value) || value < 0) {
-    return { ok: false, message: 'Commission terms value must be a non-negative number' };
+    return { ok: false, message: 'Enter the commission as a number, zero or more.' };
   }
   if (ct.type === 'percentage' && value > 100) {
-    return { ok: false, message: 'A percentage commission cannot exceed 100' };
+    return { ok: false, message: 'A commission percentage cannot be more than 100.' };
   }
   return { ok: true, value: { type: ct.type, value, notes: String(ct.notes || '').trim() } };
 };
@@ -67,7 +89,7 @@ export const createPartnership = asyncHandler(async (req, res) => {
   const { counterpartyOrgId, message, attachments, projects, commissionTerms } = req.body;
   if (!mongoose.isValidObjectId(counterpartyOrgId)) {
     res.status(400);
-    throw new Error('A valid counterpartyOrgId is required');
+    throw new Error('Choose who you want to partner with.');
   }
   const counterparty = await Organization.findById(counterpartyOrgId).select('type name isActive');
   if (!counterparty || counterparty.isActive === false) {
@@ -133,7 +155,7 @@ export const createPartnership = asyncHandler(async (req, res) => {
       });
       if (valid !== projects.length) {
         res.status(400);
-        throw new Error('One or more selected projects do not belong to your organization');
+        throw new Error('One or more of the chosen projects are not yours. Choose again.');
       }
       projectsForDoc = projects;
     }
@@ -288,7 +310,7 @@ export const transitionPartnership = asyncHandler(async (req, res) => {
         });
         if (valid !== projects.length) {
           res.status(400);
-          throw new Error('One or more selected projects do not belong to your organization');
+          throw new Error('One or more of the chosen projects are not yours. Choose again.');
         }
       }
       partnership.projects = projects;
@@ -497,18 +519,18 @@ export const inviteNewCp = asyncHandler(async (req, res) => {
   const normEmail = String(email || '').trim().toLowerCase();
   if (!normEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normEmail)) {
     res.status(400);
-    throw new Error('A valid contact email is required');
+    throw new Error('Enter a contact email address.');
   }
   if (!CP_CATEGORIES.includes(category)) {
     res.status(400);
-    throw new Error('A valid channel partner category is required');
+    throw new Error('Choose a channel partner category from the list.');
   }
   // If the email already belongs to a platform user, the on-platform invite
   // (the directory) should be used instead.
   const existingUser = await User.findOne({ email: normEmail }).select('_id');
   if (existingUser) {
     res.status(409);
-    throw new Error('This email already belongs to a platform user — invite them from the directory instead.');
+    throw new Error('This email already belongs to someone on PropVantage. Invite them from the directory instead.');
   }
   const ct = validateCommissionTerms(commissionTerms);
   if (!ct.ok) {
@@ -520,7 +542,7 @@ export const inviteNewCp = asyncHandler(async (req, res) => {
     const valid = await Project.countDocuments({ _id: { $in: projects }, organization: callerOrg._id });
     if (valid !== projects.length) {
       res.status(400);
-      throw new Error('One or more selected projects do not belong to your organization');
+      throw new Error('One or more of the chosen projects are not yours. Choose again.');
     }
     projectsForDoc = projects;
   }
@@ -556,17 +578,19 @@ export const inviteNewCp = asyncHandler(async (req, res) => {
 // off-platform invite details so the CP registration page can pre-fill itself.
 export const getOffPlatformInvite = asyncHandler(async (req, res) => {
   const { token } = req.query;
-  if (!mongoose.isValidObjectId(req.params.channelPartnerId) || !token) {
+  if (!mongoose.isValidObjectId(req.params.channelPartnerId) || !token || typeof token !== 'string') {
     res.status(400);
-    throw new Error('Invalid invitation link');
+    throw new Error(INVITE_MESSAGES.notFound);
   }
   const record = await ChannelPartner.findOne({
     _id: req.params.channelPartnerId,
     'platformInvite.token': token,
   }).populate('organization', 'name');
-  if (!record || record.platformInvite?.status !== 'pending') {
-    res.status(404);
-    throw new Error('This invitation is not valid or has already been used');
+  const lookup = inviteLookupDecision(record?.platformInvite);
+  if (!lookup.ok) {
+    await markInviteExpiredIfDue(record);
+    res.status(lookup.status);
+    throw new Error(lookup.message);
   }
   res.json({
     success: true,
@@ -575,6 +599,7 @@ export const getOffPlatformInvite = asyncHandler(async (req, res) => {
       firmName: record.firmName,
       email: record.platformInvite.email,
       category: record.category,
+      expiresAt: inviteExpiresAt(record.platformInvite),
     },
   });
 });
@@ -584,27 +609,53 @@ export const getOffPlatformInvite = asyncHandler(async (req, res) => {
 // the developer's pre-created ChannelPartner record.
 export const claimInvite = asyncHandler(async (req, res) => {
   const { channelPartnerId, token } = req.body;
-  if (!mongoose.isValidObjectId(channelPartnerId) || !token) {
+  if (!mongoose.isValidObjectId(channelPartnerId) || !token || typeof token !== 'string') {
     res.status(400);
-    throw new Error('Invalid invitation');
+    throw new Error(INVITE_MESSAGES.notFound);
   }
   const callerOrg = await getCallerOrg(req);
   if (!callerOrg || callerOrg.type !== 'channel_partner') {
     res.status(403);
-    throw new Error('Only a channel-partner organization can claim this invitation');
+    throw new Error('Only a channel partner firm can accept this invitation.');
   }
-  const record = await ChannelPartner.findOne({
+  // Accepting an invitation starts a partnership — the same permission as
+  // accepting one from the partnerships screen.
+  if (!can(req, CP_PERMISSIONS.PARTNERSHIPS.MANAGE)) {
+    res.status(403);
+    throw new Error('Only someone who manages partnerships for your firm can accept this invitation.');
+  }
+  const found = await ChannelPartner.findOne({
     _id: channelPartnerId,
     'platformInvite.token': token,
   });
-  if (!record || record.platformInvite?.status !== 'pending') {
-    res.status(404);
-    throw new Error('This invitation is not valid or has already been used');
+
+  // Still open, inside its 14 days, and sent to this very person?
+  const decision = inviteClaimDecision({
+    invite: found?.platformInvite,
+    invitedPhone: found?.primaryContact?.phone,
+    account: { email: req.user.email, phone: req.user.phoneNumber },
+  });
+  if (!decision.ok) {
+    await markInviteExpiredIfDue(found);
+    res.status(decision.status);
+    throw new Error(decision.message);
+  }
+
+  // Take the invite in one step, so the link works exactly once even if two
+  // requests arrive together: only one of them finds it still pending.
+  const now = new Date();
+  const record = await ChannelPartner.findOneAndUpdate(
+    { _id: channelPartnerId, 'platformInvite.token': token, 'platformInvite.status': 'pending' },
+    { $set: { 'platformInvite.status': 'accepted', 'platformInvite.acceptedAt': now } },
+    { new: true }
+  );
+  if (!record) {
+    res.status(409);
+    throw new Error(INVITE_MESSAGES.used);
   }
 
   const developerOrgId = record.organization;
   const channelPartnerOrgId = callerOrg._id;
-  const now = new Date();
   const invitedAt = record.platformInvite.invitedAt || now;
   const histInvited = {
     status: 'pending', action: 'invited', actor: record.platformInvite.invitedBy,
@@ -615,40 +666,49 @@ export const claimInvite = asyncHandler(async (req, res) => {
     actorOrg: channelPartnerOrgId, at: now, note: 'Joined the platform via invite link',
   };
 
-  let partnership = await Partnership.findOne({
-    developerOrg: developerOrgId,
-    channelPartnerOrg: channelPartnerOrgId,
-  });
-  if (partnership) {
-    partnership.status = 'active';
-    partnership.initiatedBy = 'developer';
-    partnership.commissionTerms = record.platformInvite.commissionTerms;
-    partnership.projects = record.platformInvite.projects || [];
-    partnership.decidedAt = now;
-    partnership.decidedBy = req.user._id;
-    partnership.history.push(histInvited, histAccepted);
-    await partnership.save();
-  } else {
-    partnership = await Partnership.create({
+  let partnership;
+  try {
+    partnership = await Partnership.findOne({
       developerOrg: developerOrgId,
       channelPartnerOrg: channelPartnerOrgId,
-      status: 'active',
-      initiatedBy: 'developer',
-      projects: record.platformInvite.projects || [],
-      commissionTerms: record.platformInvite.commissionTerms,
-      requestedAt: invitedAt,
-      decidedAt: now,
-      decidedBy: req.user._id,
-      history: [histInvited, histAccepted],
     });
-  }
+    if (partnership) {
+      partnership.status = 'active';
+      partnership.initiatedBy = 'developer';
+      partnership.commissionTerms = record.platformInvite.commissionTerms;
+      partnership.projects = record.platformInvite.projects || [];
+      partnership.decidedAt = now;
+      partnership.decidedBy = req.user._id;
+      partnership.history.push(histInvited, histAccepted);
+      await partnership.save();
+    } else {
+      partnership = await Partnership.create({
+        developerOrg: developerOrgId,
+        channelPartnerOrg: channelPartnerOrgId,
+        status: 'active',
+        initiatedBy: 'developer',
+        projects: record.platformInvite.projects || [],
+        commissionTerms: record.platformInvite.commissionTerms,
+        requestedAt: invitedAt,
+        decidedAt: now,
+        decidedBy: req.user._id,
+        history: [histInvited, histAccepted],
+      });
+    }
 
-  // Link the developer's pre-created ChannelPartner record to the new CP org.
-  record.channelPartnerOrg = channelPartnerOrgId;
-  record.status = 'active';
-  record.platformInvite.status = 'accepted';
-  record.platformInvite.acceptedAt = now;
-  await record.save();
+    // Link the developer's pre-created ChannelPartner record to the new CP org.
+    record.channelPartnerOrg = channelPartnerOrgId;
+    record.status = 'active';
+    await record.save();
+  } catch (err) {
+    // The partnership could not be made — give the invite back so the person
+    // it was sent to can try again, rather than leaving a dead link.
+    await ChannelPartner.updateOne(
+      { _id: record._id, 'platformInvite.status': 'accepted', channelPartnerOrg: null },
+      { $set: { 'platformInvite.status': 'pending', 'platformInvite.acceptedAt': null } }
+    ).catch(() => {});
+    throw err;
+  }
 
   await notifyPartnership({
     partnership,

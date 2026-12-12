@@ -22,6 +22,7 @@ import {
 } from '../services/approvalService.js';
 import { syncCommissionForSale } from '../services/commissionService.js';
 import { buildSaleAttributionFromLead } from '../services/salesAttributionHelper.js';
+import { cpProjectWarnings } from '../services/cpProjectWarningService.js';
 import { createNotification, notifyUsersWithPermission } from '../services/notificationService.js';
 import { buildCancellationApprovalTitle } from '../utils/saleCancellation.js';
 import {
@@ -113,6 +114,17 @@ const createSale = asyncHandler(async (req, res) => {
       user: req.user,
       saleOrgId: req.user.organization,
     });
+
+    // A channel partner outside its approved projects does not stop the
+    // booking — the booking is saved and the user is told.
+    const cpWarnings = attributionDoc
+      ? await cpProjectWarnings({
+          organizationId: req.user.organization,
+          projectId: unit.project._id,
+          partners: attributionDoc.partners,
+          subject: 'booking',
+        })
+      : [];
 
     // 4. Generate or use provided cost sheet
     let costSheet;
@@ -226,6 +238,7 @@ const createSale = asyncHandler(async (req, res) => {
           pendingApproval: true,
           data: populatedPendingSale,
           approvalRequest: approvalResult.approvalRequest?.requestNumber,
+          ...(cpWarnings.length > 0 ? { warnings: cpWarnings } : {}),
           message: `Sale created pending discount approval (${effectiveDiscountPercent.toFixed(1)}% exceeds your limit)`,
         });
       }
@@ -377,18 +390,25 @@ const createSale = asyncHandler(async (req, res) => {
           actor: req.user._id,
         };
 
-        if (primaryAgentUserId && cpOrgIds[0]) {
-          await createNotification({
-            organization: cpOrgIds[0],
-            recipient: primaryAgentUserId,
-            ...baseProps,
-          });
-        }
-        for (const cpOrgId of cpOrgIds) {
+        // Every channel partner on the booking is told — each firm's own
+        // agent directly, then that firm's managers (a booking can be shared).
+        const leadPartners = lead.channelPartnerAttribution?.partners || [];
+        for (const cpDoc of cpDocs) {
+          const cpOrgId = cpDoc.channelPartnerOrg;
+          if (!cpOrgId) continue;
+          const ownAgentUserId =
+            leadPartners.find((p) => String(p.channelPartner) === String(cpDoc._id))?.agentUser || null;
+          if (ownAgentUserId) {
+            await createNotification({
+              organization: cpOrgId,
+              recipient: ownAgentUserId,
+              ...baseProps,
+            });
+          }
           await notifyUsersWithPermission({
             organizationId: cpOrgId,
             permission: 'cp_commission_invoices:manage',
-            excludeUserIds: primaryAgentUserId ? [primaryAgentUserId] : [],
+            excludeUserIds: ownAgentUserId ? [ownAgentUserId] : [],
             organization: cpOrgId,
             ...baseProps,
           });
@@ -433,6 +453,7 @@ const createSale = asyncHandler(async (req, res) => {
           nextDueDate: installmentsData.find(i => i.status === 'pending')?.currentDueDate
         } : null
       },
+      ...(cpWarnings.length > 0 ? { warnings: cpWarnings } : {}),
       message: 'Sale and payment plan created successfully'
     });
 

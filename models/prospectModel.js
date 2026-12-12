@@ -45,6 +45,9 @@ const commissionPaymentSchema = new mongoose.Schema(
     },
     referenceNumber: { type: String, trim: true, default: '' },
     notes: { type: String, trim: true, default: '' },
+    // Set when the entry was copied from a payment the developer recorded on
+    // a commission invoice (null when the CP typed it in, or a direct payment).
+    commissionInvoice: { type: mongoose.Schema.Types.ObjectId, ref: 'CommissionInvoice', default: null },
     recordedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
     recordedAt: { type: Date, default: Date.now },
   },

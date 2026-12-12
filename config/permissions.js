@@ -265,6 +265,8 @@ export const PERMISSIONS = {
     ATTRIBUTE: 'channel_partners:attribute',
     EDIT_BOOKING_ATTRIBUTION: 'channel_partners:edit_booking_attribution',
     MANAGE_COMMISSIONS: 'channel_partners:manage_commissions',
+    // Write off commission that was paid on a booking later cancelled.
+    WRITE_OFF_COMMISSION_RECOVERY: 'channel_partners:write_off_commission_recovery',
   },
 
   // ─── DEVELOPER PORTFOLIO ─────────────────────────────────

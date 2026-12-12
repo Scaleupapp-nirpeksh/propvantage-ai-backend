@@ -82,6 +82,7 @@ import cpCopilotRoutes from './routes/cpCopilotRoutes.js';
 // SP5+ — commission invoices (CP→Dev billing)
 import cpCommissionInvoiceRoutes from './routes/cpCommissionInvoiceRoutes.js';
 import devCommissionInvoiceRoutes from './routes/devCommissionInvoiceRoutes.js';
+import cpCommissionRecoveryRoutes from './routes/cpCommissionRecoveryRoutes.js';
 // People & Performance — member/team/org dashboards, reflections, morale
 import peopleRoutes from './routes/peopleRoutes.js';
 // SP5 — scheduled weekly + monthly digest cron
@@ -250,6 +251,8 @@ app.use('/api/cp/copilot', cpCopilotRoutes);
 // SP5+ — commission invoices: CP-side issues, dev-side approves/pays.
 app.use('/api/cp/commission-invoices', cpCommissionInvoiceRoutes);
 app.use('/api/commission-invoices',    devCommissionInvoiceRoutes);
+// Commission to recover (paid, then the booking was cancelled) — CP's read-only view.
+app.use('/api/cp/commission-recoveries', cpCommissionRecoveryRoutes);
 
 // Health check endpoint
 app.get('/api/health', (req, res) => {

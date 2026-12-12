@@ -22,10 +22,12 @@
 import mongoose from 'mongoose';
 import Prospect from '../../models/prospectModel.js';
 import Lead from '../../models/leadModel.js';
+import { cpCommissionRecordView } from '../../utils/cpLeadView.js';
 import Sale from '../../models/salesModel.js';
 import CommissionRecord from '../../models/commissionRecordModel.js';
 import ChannelPartner from '../../models/channelPartnerModel.js';
 import Partnership from '../../models/partnershipModel.js';
+import { payoutPaidAmount } from '../../utils/commissionMoney.js';
 import { parseRange, isCpAgent, agentScopeMatch, toObjectId, safeDiv, round2, withCache } from './_shared.js';
 
 const TOLERANCE = Number(process.env.INSIGHT_VALIDATOR_NUMERIC_TOLERANCE) || 0.01; // ±1%
@@ -114,7 +116,8 @@ function classify(prospect, crossOrg, leadStatus) {
   // sharePct split, though SP4 happy-path is 100%).
   const devExpected = records.reduce((s, r) => s + (r.grossAmount || 0), 0);
   const devPaid = records.reduce(
-    (s, r) => s + (r.payouts || []).filter((p) => p.status === 'paid').reduce((q, p) => q + (p.amount || 0), 0),
+    // What has actually been paid on each part — a part can be paid in part.
+    (s, r) => s + (r.payouts || []).reduce((q, p) => q + payoutPaidAmount(p), 0),
     0
   );
   const hasCpLedger = cpAgreementExists || cpExpected > 0;
@@ -281,7 +284,8 @@ export async function getReconciliationDetail(orgId, prospectId, user) {
       status: prospect.commission?.status,
       payments: prospect.commission?.payments || [],
     },
-    devRecords: crossOrg.records,
+    // Amounts and part-payment dates only — see utils/cpLeadView.js.
+    devRecords: (crossOrg.records || []).map(cpCommissionRecordView),
     lead: { _id: lead?._id, status: lead?.status },
     status: cls.status,
     discrepancy: { expectedDelta: cls.expectedDelta, receivedDelta: cls.receivedDelta },

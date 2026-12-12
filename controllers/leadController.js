@@ -9,6 +9,7 @@ import Interaction from '../models/interactionModel.js';
 import Project from '../models/projectModel.js';
 import Organization from '../models/organizationModel.js';
 import ChannelPartner from '../models/channelPartnerModel.js';
+import User from '../models/userModel.js';
 import mongoose from 'mongoose';
 import {
   verifyProjectAccess,
@@ -22,6 +23,16 @@ import { assertTransition } from '../utils/leadStatusMachine.js';
 import { derivePriorityFromTimeline } from '../utils/leadPriority.js';
 import { phoneMatchPattern, samePhone } from '../utils/phoneMatch.js';
 import { stripServerOwnedLeadFields, buildChannelPartnerAttributionUpdate } from '../utils/leadInput.js';
+import {
+  cpLeadListOptions, cpNotifyTargets, proposalNotifyTargets, CP_LEAD_SELECT, REGISTRATION_DECISION_ACTIONS,
+} from '../utils/cpLeadView.js';
+import { buildCpLeadViews } from '../services/cpLeadViewService.js';
+import { cpProjectWarnings } from '../services/cpProjectWarningService.js';
+
+// CP_LEAD_SELECT (utils/cpLeadView.js) lists the only lead fields read from
+// the database for a channel partner caller. Name and phone are shown only
+// when the channel partner has no prospect of its own for the lead (the
+// developer tagged it).
 
 // ─── Cross-org status sync helper ─────────────────────────────────────────
 // When a developer updates a CP-attributed Lead.status (via proposal accept,
@@ -61,6 +72,39 @@ async function syncProspectStatusFromLead(lead, newStatus, devUser) {
   }
 }
 
+// The channel partner organisations attributed on a lead, each with its own
+// agents. A lead can be shared between channel partners; all of them are told.
+async function attributedCpTargets(lead) {
+  const partners = lead?.channelPartnerAttribution?.partners || [];
+  const recordIds = partners.map((p) => p?.channelPartner?._id || p?.channelPartner).filter(Boolean);
+  if (recordIds.length === 0) return [];
+  const cpRecords = await ChannelPartner.find({ _id: { $in: recordIds } })
+    .select('_id channelPartnerOrg')
+    .lean();
+  return cpNotifyTargets(partners, cpRecords);
+}
+
+// Send one notice to every attributed channel partner: its agent(s) on the
+// lead directly, and the rest of that firm's managers once each. One firm
+// failing does not stop the others.
+async function notifyAttributedCps(targets, props) {
+  for (const { cpOrgId, agentUserIds } of targets) {
+    try {
+      for (const agentUserId of agentUserIds) {
+        await createNotification({ ...props, organization: cpOrgId, recipient: agentUserId });
+      }
+      await notifyUsersWithPermission({
+        ...props,
+        organizationId: cpOrgId,
+        permission: 'cp_org:manage',
+        excludeUserIds: agentUserIds,
+      });
+    } catch (err) {
+      console.error('[notifyAttributedCps] notification failed (non-fatal):', err?.message);
+    }
+  }
+}
+
 // Side-effects when a developer changes a CP-attributed lead's status: keep the
 // source Prospect in lockstep AND notify the CP agent + CP managers. Best-effort
 // and never throws — shared by updateLead and changeLeadStatus so the quick
@@ -75,32 +119,13 @@ async function handleLeadStatusChangeSideEffects(lead, previousStatus, newStatus
   try {
     const viaCp = lead.channelPartnerAttribution?.viaChannelPartner;
     if (!viaCp) return;
-    const agentUserId = lead.channelPartnerAttribution?.partners?.[0]?.agentUser;
-    const cpRecordId = lead.channelPartnerAttribution?.partners?.[0]?.channelPartner;
-    const cpRecord = cpRecordId
-      ? await ChannelPartner.findById(cpRecordId).select('channelPartnerOrg').lean()
-      : null;
-    const cpOrgId = cpRecord?.channelPartnerOrg;
-    if (!cpOrgId) return;
+    // Every channel partner on the lead is told, not only the first one.
+    const targets = await attributedCpTargets(lead);
+    if (targets.length === 0) return;
 
     const title = `Lead status updated: ${previousStatus} → ${newStatus}`;
     const message = `${lead.firstName} ${lead.lastName || ''}`.trim();
-    if (agentUserId) {
-      await createNotification({
-        organization: cpOrgId,
-        recipient: agentUserId,
-        type: 'cp_lead_status_changed',
-        title,
-        message,
-        actionUrl: '/partner/prospects',
-        relatedEntity: { entityType: 'Lead', entityId: lead._id, displayLabel: lead.firstName },
-        actor: devUser._id,
-      });
-    }
-    await notifyUsersWithPermission({
-      organizationId: cpOrgId,
-      permission: 'cp_org:manage',
-      excludeUserIds: agentUserId ? [agentUserId] : [],
+    await notifyAttributedCps(targets, {
       type: 'cp_lead_status_changed',
       title,
       message,
@@ -247,9 +272,22 @@ const createLead = asyncHandler(async (req, res) => {
   // AI voice agent: auto-call the new lead if the org has it switched on (fire-and-forget).
   setImmediate(() => maybeAutoCallNewLead(createdLead._id).catch(() => {}));
 
+  // Tagging a channel partner outside its approved projects is allowed — the
+  // lead is saved and the user is told.
+  const cpTag = createdLead.channelPartnerAttribution;
+  const warnings = cpTag?.viaChannelPartner
+    ? await cpProjectWarnings({
+        organizationId: req.user.organization,
+        projectId: createdLead.project,
+        partners: cpTag.partners,
+        subject: 'lead',
+      })
+    : [];
+
   res.status(201).json({
     success: true,
     data: createdLead,
+    ...(warnings.length > 0 ? { warnings } : {}),
     message: hasSources
       ? 'Lead created successfully. AI enrichment in progress.'
       : 'Lead created successfully. Score calculation in progress.'
@@ -289,6 +327,38 @@ const getLeads = asyncHandler(async (req, res) => {
   // surface via GET /api/leads/registrations unless explicitly requested).
   const scope = await partnerAccessScope(req);
   const isCp = scope !== null;
+
+  // A channel partner gets the short, chosen view of each lead (see
+  // utils/cpLeadView.js) and may filter and sort only by what it can see.
+  if (isCp) {
+    const opts = cpLeadListOptions(req.query);
+    const cpQuery = { ...scope, ...opts.filters };
+    const pageNum = Math.max(parseInt(page, 10) || 1, 1);
+    const pageSize = Math.min(Math.max(parseInt(limit, 10) || 10, 1), 100);
+    const cpLeads = await Lead.find(cpQuery)
+      .select(CP_LEAD_SELECT)
+      .populate('project', 'name')
+      .sort({ [opts.sortBy]: opts.sortOrder === 'asc' ? 1 : -1 })
+      .skip((pageNum - 1) * pageSize)
+      .limit(pageSize)
+      .lean();
+    const cpTotal = await Lead.countDocuments(cpQuery);
+    const totalPages = Math.ceil(cpTotal / pageSize);
+    return res.json({
+      success: true,
+      data: {
+        leads: await buildCpLeadViews(cpLeads, req.user.organization),
+        pagination: {
+          totalPages,
+          currentPage: pageNum,
+          total: cpTotal,
+          hasNextPage: pageNum < totalPages,
+          hasPrevPage: pageNum > 1,
+          limit: pageSize,
+        },
+      },
+    });
+  }
 
   let query;
   if (isCp) {
@@ -383,9 +453,25 @@ const getLeadById = asyncHandler(async (req, res) => {
   // SP4: for CP callers, scope via partnerAccessScope instead of the
   // developer-org filter (cross-org leads live in the developer's org).
   const scope = await partnerAccessScope(req);
-  const findFilter = scope === null
-    ? { _id: req.params.id, organization: req.user.organization }
-    : { _id: req.params.id, ...scope };
+
+  // A channel partner never receives the developer's lead as stored — only the
+  // short, chosen view built in utils/cpLeadView.js.
+  if (scope !== null) {
+    const cpLead = mongoose.isValidObjectId(req.params.id)
+      ? await Lead.findOne({ _id: req.params.id, ...scope })
+          .select(CP_LEAD_SELECT)
+          .populate('project', 'name')
+          .lean()
+      : null;
+    if (!cpLead) {
+      res.status(404);
+      throw new Error('Lead not found');
+    }
+    const [view] = await buildCpLeadViews([cpLead], req.user.organization);
+    return res.json({ success: true, data: view });
+  }
+
+  const findFilter = { _id: req.params.id, organization: req.user.organization };
 
   const lead = await Lead.findOne(findFilter)
     .populate('project', 'name targetRevenue location')
@@ -534,7 +620,8 @@ const updateLead = asyncHandler(async (req, res) => {
 
   // Moving a lead to another project: the project must belong to this
   // organization and the user must have access to it (same checks as create).
-  if (req.body.project && String(req.body.project) !== String(lead.project)) {
+  const projectChanging = Boolean(req.body.project) && String(req.body.project) !== String(lead.project);
+  if (projectChanging) {
     const newProject = await Project.findOne({
       _id: req.body.project,
       organization: req.user.organization,
@@ -612,9 +699,22 @@ const updateLead = asyncHandler(async (req, res) => {
   // Keep the CP side (prospect + notifications) in lockstep on a status change.
   await handleLeadStatusChangeSideEffects(updatedLead, previousStatus, updatedLead.status, req.user);
 
+  // A channel partner tagged outside its approved projects is allowed, with a
+  // warning — asked only when this save changed the channel partner or the project.
+  const cpTag = updatedLead.channelPartnerAttribution;
+  const warnings = (cpAttributionUpdate || projectChanging) && cpTag?.viaChannelPartner
+    ? await cpProjectWarnings({
+        organizationId: req.user.organization,
+        projectId: updatedLead.project,
+        partners: cpTag.partners,
+        subject: 'lead',
+      })
+    : [];
+
   res.json({
     success: true,
     data: updatedLead,
+    ...(warnings.length > 0 ? { warnings } : {}),
     message: shouldRecalculateScore ?
       'Lead updated successfully. Score recalculation in progress.' :
       'Lead updated successfully.'
@@ -1144,11 +1244,24 @@ const decideLeadRegistration = asyncHandler(async (req, res) => {
     throw new Error('This lead is not in the registrations queue');
   }
 
+  // The decision is kept on the lead with the developer's note. The note is
+  // written for the channel partner: when the registration is not accepted it
+  // is the reason the channel partner is shown (utils/cpLeadView.js).
+  const recordDecision = (status) => {
+    if (!lead.channelPartnerAttribution) return;
+    lead.channelPartnerAttribution.status = status;
+    if (!Array.isArray(lead.channelPartnerAttribution.history)) lead.channelPartnerAttribution.history = [];
+    lead.channelPartnerAttribution.history.push({
+      at: new Date(),
+      by: req.user._id,
+      action: REGISTRATION_DECISION_ACTIONS[status],
+      note: String(note || '').trim(),
+    });
+  };
+
   if (action === 'accept') {
     lead.status = 'New';
-    if (lead.channelPartnerAttribution) {
-      lead.channelPartnerAttribution.status = 'approved';
-    }
+    recordDecision('approved');
     // SP4+ — auto-assign the lead to the developer user who accepted it.
     // They explicitly chose to take it; better than leaving 'Unassigned'.
     if (!lead.assignedTo) {
@@ -1156,9 +1269,7 @@ const decideLeadRegistration = asyncHandler(async (req, res) => {
     }
   } else {
     lead.status = 'Lost';
-    if (lead.channelPartnerAttribution) {
-      lead.channelPartnerAttribution.status = 'rejected';
-    }
+    recordDecision('rejected');
     await Interaction.create({
       lead: lead._id,
       organization: req.user.organization,
@@ -1181,45 +1292,24 @@ const decideLeadRegistration = asyncHandler(async (req, res) => {
 
   // Notify CP side — agent (single) + CP Manager/Owner (broadcast, agent excluded).
   try {
-    const agentUserId = lead.channelPartnerAttribution?.partners?.[0]?.agentUser;
-    const cpRecordId = lead.channelPartnerAttribution?.partners?.[0]?.channelPartner;
-    const cpRecord = cpRecordId
-      ? await ChannelPartner.findById(cpRecordId).select('channelPartnerOrg').lean()
-      : null;
-    const cpOrgId = cpRecord?.channelPartnerOrg;
+    // Every channel partner on the lead is told, not only the first one.
+    const targets = await attributedCpTargets(lead);
 
     const type =
       action === 'accept' ? 'lead_registration_accepted' : 'lead_registration_rejected';
-    const title = action === 'accept' ? 'Lead accepted by developer' : 'Lead rejected by developer';
+    const title = action === 'accept' ? 'Registration accepted by the developer' : 'Registration not accepted by the developer';
     const message =
       `${lead.firstName} ${lead.lastName || ''}`.trim() +
-      (note ? ` — note: ${String(note).trim()}` : '');
+      (note ? ` — ${action === 'accept' ? 'note' : 'reason'}: ${String(note).trim()}` : '');
 
-    if (cpOrgId && agentUserId) {
-      await createNotification({
-        organization: cpOrgId,
-        recipient: agentUserId,
-        type,
-        title,
-        message,
-        actionUrl: '/partner/prospects',
-        relatedEntity: { entityType: 'Lead', entityId: lead._id, displayLabel: lead.firstName },
-        actor: req.user._id,
-      });
-    }
-    if (cpOrgId) {
-      await notifyUsersWithPermission({
-        organizationId: cpOrgId,
-        permission: 'cp_org:manage',
-        excludeUserIds: agentUserId ? [agentUserId] : [],
-        type,
-        title,
-        message,
-        actionUrl: '/partner/prospects',
-        relatedEntity: { entityType: 'Lead', entityId: lead._id, displayLabel: lead.firstName },
-        actor: req.user._id,
-      });
-    }
+    await notifyAttributedCps(targets, {
+      type,
+      title,
+      message,
+      actionUrl: '/partner/prospects',
+      relatedEntity: { entityType: 'Lead', entityId: lead._id, displayLabel: lead.firstName },
+      actor: req.user._id,
+    });
   } catch (notifyErr) {
     console.error('[decideLeadRegistration] notification failed (non-fatal):', notifyErr?.message);
   }
@@ -1292,50 +1382,34 @@ const decideLeadProposal = asyncHandler(async (req, res) => {
     await syncProspectStatusFromLead(lead, lead.status, req.user);
   }
 
-  // Notify CP agent (single) + CP Manager/Owner (broadcast, agent excluded).
+  // Tell the channel partner who asked for the change — the person who made
+  // the request, the person looking after the client at that firm, and that
+  // firm's managers. A lead shared between firms does not send it to the
+  // first firm on the list.
   try {
-    const agentUserId = lead.channelPartnerAttribution?.partners?.[0]?.agentUser || proposedBy;
-    const cpRecordId = lead.channelPartnerAttribution?.partners?.[0]?.channelPartner;
-    const cpRecord = cpRecordId
-      ? await ChannelPartner.findById(cpRecordId).select('channelPartnerOrg').lean()
-      : null;
-    const cpOrgId = cpRecord?.channelPartnerOrg;
-
     const type =
       action === 'accept' ? 'lead_status_proposal_accepted' : 'lead_status_proposal_rejected';
     const title =
       action === 'accept'
-        ? `Proposal accepted: ${proposedStatus}`
-        : `Proposal rejected: ${proposedStatus}`;
+        ? `Status change accepted: ${proposedStatus}`
+        : `Status change not accepted: ${proposedStatus}`;
     const message =
       `${lead.firstName} ${lead.lastName || ''}`.trim() +
       (note ? ` — ${String(note).trim()}` : '');
+    const props = {
+      type,
+      title,
+      message,
+      actionUrl: '/partner/prospects',
+      relatedEntity: { entityType: 'Lead', entityId: lead._id, displayLabel: lead.firstName },
+      actor: req.user._id,
+    };
 
-    if (cpOrgId && agentUserId) {
-      await createNotification({
-        organization: cpOrgId,
-        recipient: agentUserId,
-        type,
-        title,
-        message,
-        actionUrl: '/partner/prospects',
-        relatedEntity: { entityType: 'Lead', entityId: lead._id, displayLabel: lead.firstName },
-        actor: req.user._id,
-      });
-    }
-    if (cpOrgId) {
-      await notifyUsersWithPermission({
-        organizationId: cpOrgId,
-        permission: 'cp_org:manage',
-        excludeUserIds: agentUserId ? [agentUserId] : [],
-        type,
-        title,
-        message,
-        actionUrl: '/partner/prospects',
-        relatedEntity: { entityType: 'Lead', entityId: lead._id, displayLabel: lead.firstName },
-        actor: req.user._id,
-      });
-    }
+    const targets = await attributedCpTargets(lead);
+    const proposer = proposedBy
+      ? await User.findById(proposedBy).select('organization').lean()
+      : null;
+    await notifyAttributedCps(proposalNotifyTargets(targets, proposedBy, proposer?.organization), props);
   } catch (notifyErr) {
     console.error('[decideLeadProposal] notification failed (non-fatal):', notifyErr?.message);
   }

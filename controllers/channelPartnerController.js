@@ -12,6 +12,16 @@ import Sale from '../models/salesModel.js';
 import Lead from '../models/leadModel.js';
 import { syncCommissionForSale } from '../services/commissionService.js';
 import { checkAndFireTrigger } from '../services/commissionInvoiceTriggerService.js';
+import {
+  canSeeFullPayoutDetails,
+  channelPartnerForViewer,
+  pickChannelPartnerInput,
+  dropMaskedEchoes,
+  nestPaths,
+  withholdPayoutChanges,
+  PAYOUT_DETAILS_NOT_CHANGED_MESSAGE,
+} from '../utils/channelPartnerView.js';
+import { cpProjectWarnings } from '../services/cpProjectWarningService.js';
 
 // ─── Helpers ─────────────────────────────────────────────────
 
@@ -46,15 +56,22 @@ const createChannelPartner = asyncHandler(async (req, res) => {
     throw new Error('Choose a channel partner category from the list.');
   }
 
-  const { organization, onboardedBy, approvedProjects, ...body } = req.body;
+  // Only the listed fields are taken from the request — links to another
+  // organisation and the invite are set by the server alone. Whoever adds a
+  // firm may set its bank details, PAN and GSTIN here; changing them later
+  // needs the commission payment permission (see updateChannelPartner).
+  const input = nestPaths(pickChannelPartnerInput(req.body));
   const partner = await ChannelPartner.create({
-    ...body,
-    approvedProjects: await filterOrgProjectIds(approvedProjects, req.user.organization),
+    ...input,
+    approvedProjects: await filterOrgProjectIds(req.body.approvedProjects, req.user.organization),
     organization: req.user.organization,
     onboardedBy: req.user._id,
   });
 
-  res.status(201).json({ success: true, data: partner });
+  res.status(201).json({
+    success: true,
+    data: channelPartnerForViewer(partner, { full: canSeeFullPayoutDetails(req) }),
+  });
 });
 
 /**
@@ -72,7 +89,13 @@ const getChannelPartners = asyncHandler(async (req, res) => {
     .populate('approvedProjects', 'name')
     .sort({ firmName: 1 });
 
-  res.json({ success: true, count: partners.length, data: partners });
+  // Bank account, PAN and GSTIN in full only for people who pay commission.
+  const full = canSeeFullPayoutDetails(req);
+  res.json({
+    success: true,
+    count: partners.length,
+    data: partners.map((p) => channelPartnerForViewer(p, { full })),
+  });
 });
 
 /**
@@ -96,7 +119,13 @@ const getChannelPartnerById = asyncHandler(async (req, res) => {
     organization: req.user.organization,
   }).sort({ name: 1 });
 
-  res.json({ success: true, data: { ...partner.toObject(), agents } });
+  res.json({
+    success: true,
+    data: {
+      ...channelPartnerForViewer(partner, { full: canSeeFullPayoutDetails(req) }),
+      agents,
+    },
+  });
 });
 
 /**
@@ -120,9 +149,21 @@ const updateChannelPartner = asyncHandler(async (req, res) => {
     throw new Error('Choose a channel partner category from the list.');
   }
 
-  // organization / onboardedBy are immutable via this endpoint
-  const { organization, onboardedBy, approvedProjects, ...updatable } = req.body;
-  Object.assign(partner, updatable);
+  // Only the listed fields are taken from the request. A hidden value the
+  // edit screen was given ("XXXXXXXX9012") coming straight back is ignored, so
+  // saving the screen never wipes the real bank account, PAN or GSTIN.
+  //
+  // Bank details, PAN and GSTIN can be changed only by someone who may see
+  // them in full. For anyone else those fields stay as saved, the rest of the
+  // edit goes through, and the answer says so.
+  const { approvedProjects } = req.body;
+  const stored = partner.toObject();
+  const { input, payoutDetailsNotChanged } = withholdPayoutChanges(
+    dropMaskedEchoes(pickChannelPartnerInput(req.body), stored),
+    stored,
+    { allowed: canSeeFullPayoutDetails(req) }
+  );
+  for (const [fieldPath, value] of Object.entries(input)) partner.set(fieldPath, value);
   if (approvedProjects !== undefined) {
     partner.approvedProjects = await filterOrgProjectIds(
       approvedProjects,
@@ -131,7 +172,13 @@ const updateChannelPartner = asyncHandler(async (req, res) => {
   }
   await partner.save();
 
-  res.json({ success: true, data: partner });
+  res.json({
+    success: true,
+    data: channelPartnerForViewer(partner, { full: canSeeFullPayoutDetails(req) }),
+    ...(payoutDetailsNotChanged
+      ? { payoutDetailsNotChanged: true, message: PAYOUT_DETAILS_NOT_CHANGED_MESSAGE }
+      : {}),
+  });
 });
 
 // ─── Channel Partner agents ──────────────────────────────────
@@ -340,47 +387,9 @@ const getCommissionRecords = asyncHandler(async (req, res) => {
   res.json({ success: true, count: records.length, data: records });
 });
 
-/**
- * @desc    Mark one payout of a commission record as paid
- * @route   PUT /api/channel-partners/commission-records/:id/payouts/:index/pay
- * @access  Private (channel_partners:manage_commissions)
- */
-const markPayoutPaid = asyncHandler(async (req, res) => {
-  const record = await CommissionRecord.findOne({
-    _id: req.params.id,
-    organization: req.user.organization,
-  });
-  if (!record) {
-    res.status(404);
-    throw new Error('Commission not found.');
-  }
-  const idx = Number(req.params.index);
-  const payout = record.payouts[idx];
-  if (!payout) {
-    res.status(404);
-    throw new Error('Payout not found');
-  }
-  if (payout.status === 'paid') {
-    // 2026-05-24 lifecycle-repair (B5): make this idempotent. The
-    // CommissionInvoice.recordPayment cascade (Phase 4) may have already
-    // marked this payout paid; calling this endpoint after that shouldn't
-    // be an error. Return success with a hint so the UI can stop calling.
-    return res.json({
-      success: true,
-      data: record,
-      alreadyPaid: true,
-      message: 'Payout was already paid (possibly via a CommissionInvoice).',
-    });
-  }
-  payout.status = 'paid';
-  payout.paidOn = new Date();
-  payout.paidBy = req.user._id;
-  record.history.push({ by: req.user._id, action: 'payout_paid', note: `Payout "${payout.label}" marked paid.` });
-  record.recomputeStatus();
-  await record.save();
-
-  res.json({ success: true, data: record });
-});
+// Paying one part of a commission lives in controllers/commissionPaymentController.js
+// (payPayout): it needs mode and reference, allows part payment and guards against
+// paying the same commission twice.
 
 /**
  * @desc    Edit the channel-partner attribution on an existing booking
@@ -455,7 +464,19 @@ const editSaleAttribution = asyncHandler(async (req, res) => {
     }
   }
 
-  res.json({ success: true, data: sale.channelPartnerAttribution });
+  // A channel partner outside its approved projects is allowed, with a warning.
+  const warnings = await cpProjectWarnings({
+    organizationId: req.user.organization,
+    projectId: sale.project,
+    partners: sale.channelPartnerAttribution.viaChannelPartner ? sale.channelPartnerAttribution.partners : [],
+    subject: 'booking',
+  });
+
+  res.json({
+    success: true,
+    data: sale.channelPartnerAttribution,
+    ...(warnings.length > 0 ? { warnings } : {}),
+  });
 });
 
 // ─── Performance dashboard ───────────────────────────────────
@@ -594,7 +615,6 @@ export {
   getCommissionRuleById,
   updateCommissionRule,
   getCommissionRecords,
-  markPayoutPaid,
   editSaleAttribution,
   getChannelPartnerDashboard,
 };

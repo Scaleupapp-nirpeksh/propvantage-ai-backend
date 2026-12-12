@@ -4,6 +4,7 @@
 //   created or its attribution is edited.
 
 import mongoose from 'mongoose';
+import { PAYMENT_METHODS, RATE_SOURCES, recordStatusFromPayouts } from '../utils/commissionMoney.js';
 
 const payoutSchema = new mongoose.Schema(
   {
@@ -14,10 +15,27 @@ const payoutSchema = new mongoose.Schema(
       enum: ['on_booking', 'on_agreement', 'on_registration', 'on_possession'],
       default: 'on_booking',
     },
+    // 'paid' only when the part is paid in full; a part payment shows in paidAmount.
     status: { type: String, enum: ['pending', 'paid'], default: 'pending' },
+    paidAmount: { type: Number, default: 0, min: 0 },
     dueOn: { type: Date, default: null },
     paidOn: { type: Date, default: null },
     paidBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  },
+  { _id: false }
+);
+
+// One payment made against this commission: what, when, how, and the bank reference.
+const paymentLineSchema = new mongoose.Schema(
+  {
+    amount: { type: Number, required: true, min: 0 },
+    paidOn: { type: Date, required: true },
+    method: { type: String, enum: PAYMENT_METHODS },
+    reference: { type: String, trim: true, default: '' },
+    payoutIndex: { type: Number, default: null }, // which part it paid
+    invoice: { type: mongoose.Schema.Types.ObjectId, ref: 'CommissionInvoice', default: null }, // null = paid directly
+    recordedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    recordedAt: { type: Date, default: Date.now },
   },
   { _id: false }
 );
@@ -62,7 +80,25 @@ const commissionRecordSchema = new mongoose.Schema(
     grossAmount: { type: Number, default: 0, min: 0 },
     tdsAmount: { type: Number, default: 0, min: 0 },
     netAmount: { type: Number, default: 0, min: 0 },
+    // Where the rate came from and what it was, so the developer and the
+    // channel partner can be shown the same figure. Null on records made
+    // before this was stored.
+    rateSource: { type: String, enum: [...RATE_SOURCES, null], default: null },
+    rateUsed: {
+      method: { type: String, default: null },       // 'percentage' | 'flat'
+      value: { type: Number, default: null },        // the % or the fixed amount
+      basis: { type: String, default: null },        // 'sale_price' | 'base_price' (percentage only)
+      basisAmount: { type: Number, default: null },  // the price the % was applied to
+      tdsPercent: { type: Number, default: null },
+      ruleName: { type: String, default: '' },
+      label: { type: String, default: '' },          // one plain sentence for both sides
+    },
+    partnership: { type: mongoose.Schema.Types.ObjectId, ref: 'Partnership', default: null },
+    // True for a record first made before partnership terms were used: it
+    // stays on the precedence it was made with (rule, then prospect agreement).
+    legacyPrecedence: { type: Boolean, default: false },
     payouts: [payoutSchema],
+    payments: { type: [paymentLineSchema], default: [] },
     status: {
       type: String,
       enum: ['accrued', 'partially_paid', 'paid', 'cancelled'],
@@ -82,12 +118,7 @@ commissionRecordSchema.index({ sale: 1, channelPartner: 1 }, { unique: true });
 
 // Keep `status` in sync with the payout states (unless cancelled).
 commissionRecordSchema.methods.recomputeStatus = function () {
-  if (this.status === 'cancelled') return;
-  const payouts = this.payouts || [];
-  const paid = payouts.filter((p) => p.status === 'paid').length;
-  if (payouts.length > 0 && paid === payouts.length) this.status = 'paid';
-  else if (paid > 0) this.status = 'partially_paid';
-  else this.status = 'accrued';
+  this.status = recordStatusFromPayouts(this);
 };
 
 const CommissionRecord = mongoose.model('CommissionRecord', commissionRecordSchema);

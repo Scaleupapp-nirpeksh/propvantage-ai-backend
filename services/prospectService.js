@@ -18,6 +18,10 @@ import { reconcileChannelPartnerRecord } from './partnershipService.js';
 import { createNotification, notifyUsersWithPermission } from './notificationService.js';
 import { addLeadScoreUpdateJob } from './backgroundJobService.js';
 import { updateProspectScore } from './prospectScoringService.js';
+import Project from '../models/projectModel.js';
+import { projectChoiceDecision, hideForeignProjectDetails } from '../utils/cpProjectAccess.js';
+import { cpLeadView } from '../utils/cpLeadView.js';
+import { cpLeadViewForProspect } from './cpLeadViewService.js';
 
 // ─── Internal helpers ──────────────────────────────────────────────────────
 
@@ -42,9 +46,9 @@ const scopeFilter = (user) => {
 
 // Scoped lookup — 400 on bad id, 404 if not visible.
 const findInScope = async (id, user) => {
-  if (!mongoose.isValidObjectId(id)) throw httpError(400, 'Invalid prospect id');
+  if (!mongoose.isValidObjectId(id)) throw httpError(400, 'We could not find that client.');
   const p = await Prospect.findOne({ _id: id, ...scopeFilter(user) });
-  if (!p) throw httpError(404, 'Prospect not found');
+  if (!p) throw httpError(404, 'We could not find that client.');
   return p;
 };
 
@@ -77,7 +81,9 @@ const POPULATE_LIST = [
     populate: { path: 'developerOrg', select: 'name type city' },
   },
   { path: 'developerContext.externalDeveloper', select: 'name city' },
-  { path: 'project.platform', select: 'name location type' },
+  // `organization` is read only to decide whether the details may be shown —
+  // `present` below removes it before anything leaves this service.
+  { path: 'project.platform', select: 'name location type organization' },
 ];
 const POPULATE_DETAIL = [
   ...POPULATE_LIST,
@@ -85,6 +91,66 @@ const POPULATE_DETAIL = [
   { path: 'pushedToLead', select: 'status updatedAt' },
   { path: 'pushedBy', select: 'firstName lastName email' },
 ];
+
+// Every prospect that leaves this service goes through here: a plain object,
+// with project details shown only when the project belongs to the developer
+// the prospect is with.
+const present = (p) =>
+  hideForeignProjectDetails(p && typeof p.toObject === 'function' ? p.toObject() : p);
+
+// A channel partner may only attach a client to a project of a developer it
+// has an active partnership with — and, where that developer opened only some
+// projects to it, only those. Throws a plain refusal otherwise.
+async function assertProjectAllowed(partnershipId, projectId, user) {
+  const partnership = mongoose.isValidObjectId(partnershipId)
+    ? await Partnership.findById(partnershipId)
+        .select('developerOrg channelPartnerOrg status projects')
+        .lean()
+    : null;
+  const project = partnership && mongoose.isValidObjectId(projectId)
+    ? await Project.findById(projectId).select('organization portfolio.isPublished').lean()
+    : null;
+  const decision = projectChoiceDecision({ partnership, project, cpOrgId: user.organization });
+  if (!decision.ok) throw httpError(decision.status, decision.message);
+  return partnership;
+}
+
+// A prospect with an off-platform developer names its project in words; it
+// must not carry a link to a project on the platform.
+function dropPlatformProjectLink(safe) {
+  if (safe.project && typeof safe.project === 'object' && 'platform' in safe.project) {
+    const { platform, ...rest } = safe.project;
+    safe.project = rest;
+  }
+}
+
+// When a client already registered with a developer is handed to someone else
+// in the firm, the developer's lead must name the new person too: that is who
+// receives the developer's notices, and it is what lets a CP Agent open the
+// lead (utils/partnerAccessHelper.js keeps an Agent to leads that name them).
+// Only this firm's own entry on the lead is touched — never another firm's on
+// a shared lead. Returns true when the lead was updated.
+export async function handOverRegisteredLead(prospect, user) {
+  const leadId = prospect?.pushedToLead?._id || prospect?.pushedToLead;
+  if (!leadId) return false;
+  try {
+    const cpRecords = await ChannelPartner.find({ channelPartnerOrg: user.organization })
+      .select('_id')
+      .lean();
+    if (cpRecords.length === 0) return false;
+    const result = await Lead.updateOne(
+      { _id: leadId, sourceProspect: prospect._id },
+      { $set: { 'channelPartnerAttribution.partners.$[own].agentUser': prospect.assignedAgent } },
+      { arrayFilters: [{ 'own.channelPartner': { $in: cpRecords.map((c) => c._id) } }] }
+    );
+    return (result?.modifiedCount || 0) > 0;
+  } catch (err) {
+    // The client is already handed over on the channel partner's side; say so
+    // in the log so the lead can be put right.
+    console.error('[handOverRegisteredLead] could not update the developer lead:', err?.message);
+    return false;
+  }
+}
 
 // ─── Public service surface ────────────────────────────────────────────────
 
@@ -103,7 +169,7 @@ export async function listProspects(query, user) {
   // assignedAgent — only honoured for non-Agent callers (Agent is auto-scoped).
   if (query.assignedAgent && !isCpAgent(user)) {
     if (!mongoose.isValidObjectId(query.assignedAgent)) {
-      throw httpError(400, 'Invalid assignedAgent id');
+      throw httpError(400, 'Choose a person from your team.');
     }
     filter.assignedAgent = query.assignedAgent;
   }
@@ -127,31 +193,44 @@ export async function listProspects(query, user) {
     .populate(POPULATE_LIST)
     .sort({ updatedAt: -1 })
     .lean();
-  return prospects;
+  return prospects.map(present);
 }
 
 export async function getProspect(id, user) {
   const p = await findInScope(id, user);
   await p.populate(POPULATE_DETAIL);
-  return p.toObject();
+  const out = present(p);
+  // How the client stands with the developer, for every role that may open
+  // this client (findInScope above already keeps a CP Agent to their own).
+  // Only the short allow-listed view in utils/cpLeadView.js — never the lead.
+  // A failure here must not stop the client's own page from opening.
+  let leadView = null;
+  if (p.pushedToLead) {
+    try {
+      leadView = await cpLeadViewForProspect(p, user);
+    } catch (err) {
+      console.error('[getProspect] could not read the developer status (non-fatal):', err?.message);
+    }
+  }
+  return { ...out, leadView };
 }
 
 export async function createProspect(data, user) {
   // assignedAgent must be a User in the same org.
   const agentId = data?.assignedAgent;
   if (!agentId || !mongoose.isValidObjectId(agentId)) {
-    throw httpError(400, 'assignedAgent is required and must be a valid user id');
+    throw httpError(400, 'Choose who in your team will look after this client.');
   }
   // CP Agent: can only create prospects assigned to self.
   if (isCpAgent(user) && String(agentId) !== String(user._id)) {
-    throw httpError(403, 'CP Agents can only create prospects assigned to themselves');
+    throw httpError(403, 'You can add clients only under your own name.');
   }
   const agentUser = await User.findOne({
     _id: agentId,
     organization: user.organization,
   }).select('_id').lean();
   if (!agentUser) {
-    throw httpError(400, 'assignedAgent must be a user in your organization');
+    throw httpError(400, 'Choose a person from your own team.');
   }
 
   const safe = sanitizeForWrite(data);
@@ -162,7 +241,12 @@ export async function createProspect(data, user) {
   // project.platform for platform-context prospects, so the SP4 claim
   // retag flow can bulk-update without violating it).
   if (safe.developerContext?.type === 'platform' && !safe.project?.platform) {
-    throw httpError(400, 'project.platform is required when creating a platform-context prospect');
+    throw httpError(400, 'Choose the project this client is interested in.');
+  }
+  if (safe.developerContext?.type === 'platform') {
+    await assertProjectAllowed(safe.developerContext.partnership, safe.project.platform, user);
+  } else {
+    dropPlatformProjectLink(safe);
   }
 
   // Optional initial creation note — kept simple; the UI usually just creates
@@ -186,7 +270,7 @@ export async function createProspect(data, user) {
     await p.populate(POPULATE_DETAIL);
     // Re-read to pick up the score the update just wrote.
     const fresh = await Prospect.findById(p._id).populate(POPULATE_DETAIL).lean();
-    return fresh || p.toObject();
+    return present(fresh || p);
   } catch (err) {
     if (err?.name === 'ValidationError') throw httpError(400, err.message);
     throw err;
@@ -201,18 +285,18 @@ export async function updateProspect(id, data, user) {
   // user in the same org.
   if ('assignedAgent' in safe) {
     if (isCpAgent(user) && String(safe.assignedAgent) !== String(user._id)) {
-      throw httpError(403, 'CP Agents cannot reassign prospects');
+      throw httpError(403, "Only the firm's owner or a manager can hand a client to someone else.");
     }
     if (!isCpAgent(user)) {
       if (!mongoose.isValidObjectId(safe.assignedAgent)) {
-        throw httpError(400, 'Invalid assignedAgent id');
+        throw httpError(400, 'Choose a person from your team.');
       }
       const newAgent = await User.findOne({
         _id: safe.assignedAgent,
         organization: user.organization,
       }).select('_id').lean();
       if (!newAgent) {
-        throw httpError(400, 'assignedAgent must be a user in your organization');
+        throw httpError(400, 'Choose a person from your own team.');
       }
     }
   }
@@ -222,7 +306,18 @@ export async function updateProspect(id, data, user) {
   const nextCtxType = safe?.developerContext?.type ?? p.developerContext?.type;
   const nextPlatformProject = safe?.project?.platform ?? p.project?.platform;
   if (nextCtxType === 'platform' && !nextPlatformProject) {
-    throw httpError(400, 'project.platform is required when developerContext.type is "platform"');
+    throw httpError(400, 'Choose the project this client is interested in.');
+  }
+  if (nextCtxType === 'platform') {
+    // Check again whenever the developer or the project is being changed.
+    const nextPartnership = safe?.developerContext?.partnership ?? p.developerContext?.partnership;
+    const changed =
+      String(nextPartnership || '') !== String(p.developerContext?.partnership || '') ||
+      String(nextPlatformProject || '') !== String(p.project?.platform || '') ||
+      p.developerContext?.type !== 'platform';
+    if (changed) await assertProjectAllowed(nextPartnership, nextPlatformProject, user);
+  } else {
+    dropPlatformProjectLink(safe);
   }
 
   // Record a status_change activity if status moved.
@@ -235,15 +330,19 @@ export async function updateProspect(id, data, user) {
     });
   }
 
+  const handedOver =
+    'assignedAgent' in safe && String(safe.assignedAgent) !== String(p.assignedAgent?._id || p.assignedAgent);
+
   Object.assign(p, safe);
   try {
     await p.save();
+    if (handedOver) await handOverRegisteredLead(p, user);
     // SP4+ — any field that scoring reads (budget, requirements.timeline,
     // activities) might have changed; rescore. Inline so the returned doc
     // reflects the new score.
     await updateProspectScore(p._id);
     const fresh = await Prospect.findById(p._id).populate(POPULATE_DETAIL).lean();
-    return fresh || p.toObject();
+    return present(fresh || p);
   } catch (err) {
     if (err?.name === 'ValidationError') throw httpError(400, err.message);
     throw err;
@@ -253,7 +352,7 @@ export async function updateProspect(id, data, user) {
 export async function deleteProspect(id, user) {
   const p = await findInScope(id, user);
   if (p.pushedToLead) {
-    throw httpError(409, 'Cannot delete a prospect that has been pushed to a developer');
+    throw httpError(409, 'This client is already registered with a developer, so it cannot be deleted.');
   }
   await p.deleteOne();
   return { deleted: true, id };
@@ -261,13 +360,13 @@ export async function deleteProspect(id, user) {
 
 export async function addActivity(id, activityData, user) {
   const p = await findInScope(id, user);
-  if (!activityData?.type) throw httpError(400, 'activity.type is required');
+  if (!activityData?.type) throw httpError(400, 'Choose what kind of update this is.');
   // Only user-driven activity types can be created via this endpoint.
   // 'status_change' is recorded automatically by updateProspect; 'system'
   // is reserved for backend-fired entries (e.g. claim re-tagging).
   const ALLOWED = ['call', 'site_visit', 'note', 'follow_up_scheduled'];
   if (!ALLOWED.includes(activityData.type)) {
-    throw httpError(400, `activity.type must be one of: ${ALLOWED.join(', ')}`);
+    throw httpError(400, 'Choose what kind of update this is: a call, a site visit, a note or a follow-up.');
   }
   p.activities.push({
     type: activityData.type,
@@ -287,7 +386,7 @@ export async function addActivity(id, activityData, user) {
   // SP4+ — engagement signal just changed; rescore.
   await updateProspectScore(p._id);
   const fresh = await Prospect.findById(p._id).lean();
-  return fresh || p.toObject();
+  return present(fresh || p);
 }
 
 // ─── Commission tracking (SP4 Phase D) ─────────────────────────────────────
@@ -323,7 +422,7 @@ function recomputeCommission(p) {
 export async function recordBooking(id, bookingData, user) {
   const p = await findInScope(id, user);
   if (!bookingData || typeof bookingData !== 'object') {
-    throw httpError(400, 'booking payload is required');
+    throw httpError(400, 'Enter the booking details.');
   }
   const salePrice = bookingData.salePrice;
   if (
@@ -331,7 +430,7 @@ export async function recordBooking(id, bookingData, user) {
     salePrice !== null &&
     (!Number.isFinite(Number(salePrice)) || Number(salePrice) < 0)
   ) {
-    throw httpError(400, 'booking.salePrice must be a non-negative number');
+    throw httpError(400, 'Enter the booking price as a number, zero or more.');
   }
   p.booking = {
     bookedAt: bookingData.bookedAt ? new Date(bookingData.bookedAt) : new Date(),
@@ -374,7 +473,7 @@ export async function recordBooking(id, bookingData, user) {
 
   await p.save();
   await p.populate(POPULATE_DETAIL);
-  return p.toObject();
+  return present(p);
 }
 
 // POST /api/cp/prospects/:id/commission/payments — append a payment receipt;
@@ -383,14 +482,14 @@ export async function addCommissionPayment(id, paymentData, user) {
   const p = await findInScope(id, user);
   const amount = Number(paymentData?.amount);
   if (!Number.isFinite(amount) || amount <= 0) {
-    throw httpError(400, 'amount must be a positive number');
+    throw httpError(400, 'Enter an amount more than zero.');
   }
   if (!paymentData?.receivedAt) {
-    throw httpError(400, 'receivedAt is required');
+    throw httpError(400, 'Enter the date the payment was received.');
   }
   const ALLOWED_METHODS = ['bank_transfer', 'cheque', 'cash', 'upi', 'other'];
   if (paymentData.method && !ALLOWED_METHODS.includes(paymentData.method)) {
-    throw httpError(400, `method must be one of: ${ALLOWED_METHODS.join(', ')}`);
+    throw httpError(400, 'Choose how the payment was received from the list.');
   }
   p.commission.payments.push({
     amount,
@@ -412,7 +511,7 @@ export async function addCommissionPayment(id, paymentData, user) {
 
   await p.save();
   await p.populate(POPULATE_DETAIL);
-  return p.toObject();
+  return present(p);
 }
 
 // ─── Push to developer (SP4 Phase G) ───────────────────────────────────────
@@ -427,7 +526,7 @@ export async function pushProspectToDeveloper(id, user) {
   if (p.developerContext?.type !== 'platform') {
     throw httpError(
       409,
-      'Only platform-context prospects can be pushed to a developer'
+      'Only a client with a developer on PropVantage can be registered this way.'
     );
   }
   if (p.pushedToLead) {
@@ -437,37 +536,35 @@ export async function pushProspectToDeveloper(id, user) {
     // create a brand-new prospect to retry, losing all activity history.
     const previousLead = await Lead.findById(p.pushedToLead).select('status').lean();
     if (!previousLead || previousLead.status !== 'Lost') {
-      throw httpError(409, 'This prospect has already been pushed to the developer');
+      throw httpError(409, 'This client is already registered with the developer.');
     }
     // Previous push was rejected — proceed with re-push. Append a system
     // activity so the audit trail captures the retry.
     p.activities.push({
       type: 'system',
-      note: 'Re-pushing to developer (previous push was rejected)',
+      note: 'Registering with the developer again (the earlier registration was not accepted)',
       at: new Date(),
       by: user._id,
     });
   }
   if (!p.developerContext?.partnership) {
-    throw httpError(409, 'Prospect has no partnership reference');
+    throw httpError(409, 'Choose the developer for this client first.');
   }
   if (!p.project?.platform) {
     throw httpError(
       400,
-      'project.platform must be set before pushing this prospect (retagged off-platform prospects may need to be mapped to a real Project first)'
+      'Choose the project this client is interested in before registering them with the developer.'
     );
   }
 
-  const partnership = await Partnership.findById(p.developerContext.partnership)
-    .select('developerOrg channelPartnerOrg status')
-    .lean();
-  if (!partnership) throw httpError(409, 'Partnership not found');
-  if (partnership.status !== 'active') {
-    throw httpError(409, 'Partnership is not active');
-  }
-  if (String(partnership.channelPartnerOrg) !== String(user.organization)) {
-    throw httpError(403, 'Partnership does not belong to your organization');
-  }
+  // The partnership must be active and must cover this project — the lead is
+  // created in the developer's books, so the project has to be one of theirs
+  // that this channel partner may sell.
+  const partnership = await assertProjectAllowed(
+    p.developerContext.partnership,
+    p.project.platform,
+    user
+  );
 
   // Find (or reconcile, defensively) the dev-side ChannelPartner shadow.
   let cpRecord = await ChannelPartner.findOne({
@@ -570,7 +667,7 @@ export async function pushProspectToDeveloper(id, user) {
   p.pushedBy = user._id;
   p.activities.push({
     type: 'system',
-    note: 'Pushed to developer for review',
+    note: 'Registered with the developer. Waiting for them to accept.',
     at: now,
     by: user._id,
   });
@@ -582,8 +679,8 @@ export async function pushProspectToDeveloper(id, user) {
       organizationId: partnership.developerOrg,
       permission: 'leads:update',
       type: 'lead_registration_received',
-      title: 'New partnership lead',
-      message: `${p.firstName} ${p.lastName || ''} — submitted by a partnered channel partner.`.trim(),
+      title: 'New lead from a channel partner',
+      message: `${p.firstName} ${p.lastName || ''} — registered by a channel partner. Waiting for you to accept.`.trim(),
       actionUrl: '/leads/registrations',
       relatedEntity: {
         entityType: 'Lead',
@@ -601,18 +698,20 @@ export async function pushProspectToDeveloper(id, user) {
 
   await p.populate(POPULATE_DETAIL);
   return {
-    prospect: p.toObject(),
+    prospect: present(p),
     leadId: lead._id,
   };
 }
 
 // ─── Status proposal flow (SP4 Phase H) ────────────────────────────────────
 
-// Valid proposed-statuses are the Lead.status enum minus 'pending'.
-const VALID_PROPOSED_STATUSES = [
-  'New', 'Contacted', 'Qualified', 'Site Visit Scheduled',
-  'Site Visit Completed', 'Negotiating', 'Booked', 'Lost', 'Unqualified',
-];
+// The statuses a channel partner may ask for: the lead model's own statuses
+// minus 'pending' (the registration queue, which only the developer's accept
+// or reject leaves). tests/unit/cpStage1Final.test.js fails if this list and
+// the lead model ever differ.
+export const VALID_PROPOSED_STATUSES = Object.freeze([
+  'New', 'Qualified', 'Site Visit Completed', 'Negotiating', 'Booked', 'Lost', 'Revived',
+]);
 
 // POST /api/cp/prospects/:id/propose-status — CP proposes a Lead.status
 // change on a pushed Lead. Sets Lead.proposedStatusChange (until developer
@@ -622,18 +721,18 @@ const VALID_PROPOSED_STATUSES = [
 export async function proposeStatusChange(prospectId, statusValue, note, user) {
   const p = await findInScope(prospectId, user);
   if (!p.pushedToLead) {
-    throw httpError(409, 'This prospect has not been pushed to a developer yet');
+    throw httpError(409, 'This client is not registered with a developer yet.');
   }
   if (!VALID_PROPOSED_STATUSES.includes(statusValue)) {
-    throw httpError(400, `status must be one of: ${VALID_PROPOSED_STATUSES.join(', ')}`);
+    throw httpError(400, `Choose a status from the list: ${VALID_PROPOSED_STATUSES.join(', ')}.`);
   }
   const lead = await Lead.findById(p.pushedToLead);
-  if (!lead) throw httpError(409, 'The pushed lead no longer exists');
+  if (!lead) throw httpError(409, 'The developer no longer has this client on their list.');
   if (lead.status === statusValue) {
-    throw httpError(409, 'The lead is already at that status');
+    throw httpError(409, 'The developer already has this client at that status.');
   }
   if (lead.proposedStatusChange && lead.proposedStatusChange.status) {
-    throw httpError(409, 'A status proposal is already pending — withdraw it before proposing another');
+    throw httpError(409, 'You already have a status request waiting with the developer. Withdraw it before sending another.');
   }
 
   const now = new Date();
@@ -647,7 +746,7 @@ export async function proposeStatusChange(prospectId, statusValue, note, user) {
 
   p.activities.push({
     type: 'status_change',
-    note: `Proposed status: ${statusValue}${note ? ` — ${String(note).trim()}` : ''}`,
+    note: `Asked the developer to change the status to ${statusValue}${note ? ` — ${String(note).trim()}` : ''}`,
     at: now,
     by: user._id,
   });
@@ -655,13 +754,13 @@ export async function proposeStatusChange(prospectId, statusValue, note, user) {
 
   // Notify the lead's assignedTo (single) + dev Manager/Owner (broadcast).
   try {
-    const message = `${p.firstName} ${p.lastName || ''} — proposed status: ${statusValue}`.trim();
+    const message = `${p.firstName} ${p.lastName || ''} — asked to change the status to ${statusValue}`.trim();
     const payload = {
       organizationId: lead.organization,
       permission: 'leads:update',
       excludeUserIds: lead.assignedTo ? [lead.assignedTo] : [],
       type: 'lead_status_proposed',
-      title: 'Channel partner proposed a status change',
+      title: 'Channel partner asked for a status change',
       message,
       actionUrl: `/leads/${lead._id}`,
       relatedEntity: { entityType: 'Lead', entityId: lead._id, displayLabel: lead.firstName },
@@ -684,7 +783,7 @@ export async function proposeStatusChange(prospectId, statusValue, note, user) {
     console.error('[proposeStatusChange] notification failed:', notifyErr?.message);
   }
 
-  return { prospect: p.toObject(), lead: lead.toObject() };
+  return { prospect: present(p), lead: cpLeadView(lead, { prospect: p }) };
 }
 
 // DELETE /api/cp/prospects/:id/proposed-status — CP withdraws their pending
@@ -693,18 +792,18 @@ export async function proposeStatusChange(prospectId, statusValue, note, user) {
 export async function withdrawProposedStatusChange(prospectId, user) {
   const p = await findInScope(prospectId, user);
   if (!p.pushedToLead) {
-    throw httpError(409, 'This prospect has not been pushed to a developer yet');
+    throw httpError(409, 'This client is not registered with a developer yet.');
   }
   const lead = await Lead.findById(p.pushedToLead);
-  if (!lead) throw httpError(409, 'The pushed lead no longer exists');
+  if (!lead) throw httpError(409, 'The developer no longer has this client on their list.');
   if (!lead.proposedStatusChange || !lead.proposedStatusChange.status) {
-    throw httpError(409, 'No status proposal is currently pending');
+    throw httpError(409, 'There is no status request waiting with the developer.');
   }
 
   // Authorisation: original proposer OR any CP Manager/Owner of the same CP org.
   const isProposer = String(lead.proposedStatusChange.proposedBy) === String(user._id);
   if (!isProposer && isCpAgent(user)) {
-    throw httpError(403, 'Only the proposer or a CP Manager/Owner may withdraw this proposal');
+    throw httpError(403, "Only the person who sent this request, the firm's owner or a manager can withdraw it.");
   }
 
   lead.proposedStatusChange = null;
@@ -712,13 +811,13 @@ export async function withdrawProposedStatusChange(prospectId, user) {
 
   p.activities.push({
     type: 'system',
-    note: 'Status proposal withdrawn',
+    note: 'Status request withdrawn',
     at: new Date(),
     by: user._id,
   });
   await p.save();
 
-  return { prospect: p.toObject(), lead: lead.toObject() };
+  return { prospect: present(p), lead: cpLeadView(lead, { prospect: p }) };
 }
 
 // PUT /api/cp/prospects/:id/commission — update agreement or trigger write-off.
@@ -728,7 +827,7 @@ export async function withdrawProposedStatusChange(prospectId, user) {
 export async function updateCommission(id, data, user) {
   const p = await findInScope(id, user);
   if (!data || typeof data !== 'object') {
-    throw httpError(400, 'commission update payload is required');
+    throw httpError(400, 'Enter the commission details.');
   }
 
   // 1. Agreement update (set or clear).
@@ -738,14 +837,14 @@ export async function updateCommission(id, data, user) {
     } else {
       const a = data.commissionAgreement;
       if (!['percentage', 'flat'].includes(a.type)) {
-        throw httpError(400, 'commissionAgreement.type must be "percentage" or "flat"');
+        throw httpError(400, 'Choose whether the commission is a percentage or a fixed amount.');
       }
       const value = Number(a.value);
       if (!Number.isFinite(value) || value < 0) {
-        throw httpError(400, 'commissionAgreement.value must be a non-negative number');
+        throw httpError(400, 'Enter the commission as a number, zero or more.');
       }
       if (a.type === 'percentage' && value > 100) {
-        throw httpError(400, 'percentage commission cannot exceed 100');
+        throw httpError(400, 'A commission percentage cannot be more than 100.');
       }
       p.commissionAgreement = {
         type: a.type,
@@ -762,15 +861,15 @@ export async function updateCommission(id, data, user) {
     if (data.status !== 'written_off') {
       throw httpError(
         400,
-        'Only "written_off" can be set explicitly; pending/partially_paid/paid are server-derived'
+        'This commission status is worked out from the payments and cannot be set by hand.'
       );
     }
     if (isCpAgent(user)) {
-      throw httpError(403, 'Only CP Manager or Owner can write off a commission');
+      throw httpError(403, "Only the firm's owner or a manager can write off a commission.");
     }
     const reason = String(data.writeOffReason || '').trim();
     if (!reason) {
-      throw httpError(400, 'writeOffReason is required when writing off a commission');
+      throw httpError(400, 'Give a reason for writing this commission off.');
     }
     p.commission.status = 'written_off';
     p.commission.writeOffReason = reason;
@@ -789,5 +888,5 @@ export async function updateCommission(id, data, user) {
 
   await p.save();
   await p.populate(POPULATE_DETAIL);
-  return p.toObject();
+  return present(p);
 }

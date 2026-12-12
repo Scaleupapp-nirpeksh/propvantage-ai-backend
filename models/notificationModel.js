@@ -58,6 +58,9 @@ export const NOTIFICATION_TYPES = [
   'commission_record_created',        // → CP: dev booked a sale; commission accruing
   'commission_rule_missing',          // → dev: a CP-attributed sale has no applicable CommissionRule → record at ₹0
   'cp_sale_booked',                   // → CP: pushed prospect converted to a Sale (the deal-of-the-year notification)
+  // Commission paid on a booking that was later cancelled.
+  'commission_recovery_created',      // → dev + CP: paid commission is now listed to recover
+  'commission_recovery_updated',      // → CP: developer marked it recovered or written off
   // Leadership Report Builder (Phase 3) — review workflow
   'report_ready_for_review',   // → approvers: a report was submitted for review
   'report_approved',           // → author: their report was approved

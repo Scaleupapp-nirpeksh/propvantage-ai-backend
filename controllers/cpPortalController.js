@@ -17,7 +17,7 @@ export const getOrgProfile = asyncHandler(async (req, res) => {
   );
   if (!org) {
     res.status(404);
-    throw new Error('Organization not found');
+    throw new Error("We could not find your firm's profile.");
   }
   res.json({ success: true, data: org });
 });
@@ -27,7 +27,7 @@ export const updateOrgProfile = asyncHandler(async (req, res) => {
   const org = await Organization.findById(req.user.organization);
   if (!org) {
     res.status(404);
-    throw new Error('Organization not found');
+    throw new Error("We could not find your firm's profile.");
   }
   const { name, category, country, city, contactInfo, channelPartnerProfile } = req.body;
 
@@ -89,20 +89,20 @@ export const changeMemberRole = asyncHandler(async (req, res) => {
   }).populate('roleRef', 'isOwnerRole');
   if (!member) {
     res.status(404);
-    throw new Error('Team member not found');
+    throw new Error('We could not find that team member.');
   }
   if (member.roleRef?.isOwnerRole) {
     res.status(400);
-    throw new Error("The CP Owner's role cannot be changed");
+    throw new Error("The firm owner's role cannot be changed.");
   }
   const role = await Role.findOne({ _id: roleId, organization: req.user.organization });
   if (!role) {
     res.status(400);
-    throw new Error('Role not found in this organization');
+    throw new Error('Choose a role from the list.');
   }
   if (role.isOwnerRole) {
     res.status(400);
-    throw new Error('Cannot assign the CP Owner role');
+    throw new Error('A firm can have only one owner. Choose another role.');
   }
   member.roleRef = role._id;
   await member.save({ validateBeforeSave: false });
@@ -118,7 +118,7 @@ export const generateCpInvitationLink = asyncHandler(async (req, res) => {
   // 1. Input validation
   if (!firstName || !lastName || !email || !role) {
     res.status(400);
-    throw new Error('firstName, lastName, email, and role are all required');
+    throw new Error('Enter the first name, last name, email and role.');
   }
 
   // 2. Look up the target Role within this CP org
@@ -129,11 +129,11 @@ export const generateCpInvitationLink = asyncHandler(async (req, res) => {
   });
   if (!targetRole) {
     res.status(400);
-    throw new Error('Role not found in this organization');
+    throw new Error('Choose a role from the list.');
   }
   if (targetRole.isOwnerRole) {
     res.status(400);
-    throw new Error('Cannot invite a CP Owner');
+    throw new Error('A firm can have only one owner. Choose another role.');
   }
 
   // 3. Hierarchy check — inviter must outrank the target role
@@ -141,14 +141,14 @@ export const generateCpInvitationLink = asyncHandler(async (req, res) => {
   const inviterLevel = req.user.roleRef?.level ?? Infinity;
   if (inviterLevel >= targetRole.level) {
     res.status(403);
-    throw new Error('You cannot invite a member with this role');
+    throw new Error("You cannot invite someone to this role. Ask the firm's owner.");
   }
 
   // 4. Email uniqueness (global — User.email has a unique index)
   const existingUser = await User.findOne({ email: email.toLowerCase() });
   if (existingUser) {
     res.status(400);
-    throw new Error('A user with this email already exists');
+    throw new Error('This email is already in use. Use a different email.');
   }
 
   // 5. Map CP role name to the closest legacy enum value.
@@ -211,15 +211,15 @@ export const deactivateMember = asyncHandler(async (req, res) => {
   }).populate('roleRef', 'isOwnerRole');
   if (!member) {
     res.status(404);
-    throw new Error('Team member not found');
+    throw new Error('We could not find that team member.');
   }
   if (member.roleRef?.isOwnerRole) {
     res.status(400);
-    throw new Error('The CP Owner cannot be deactivated');
+    throw new Error("The firm's owner cannot be removed from the team.");
   }
   if (String(member._id) === String(req.user._id)) {
     res.status(400);
-    throw new Error('You cannot deactivate yourself');
+    throw new Error('You cannot remove yourself from the team.');
   }
   member.isActive = false;
   await member.save({ validateBeforeSave: false });

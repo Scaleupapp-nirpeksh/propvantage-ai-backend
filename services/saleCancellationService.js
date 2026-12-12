@@ -5,6 +5,9 @@
 //   - once an approver agrees (services/approvalService.js SALE_CANCELLATION)
 // Both must leave the buyer and the channel partner's commission in the same state.
 
+import { recordPaymentFigures, invoicePaymentFigures, rupees } from '../utils/commissionMoney.js';
+import { buildRecoveryEntry, buildRecoveryNotification } from '../utils/commissionRecovery.js';
+
 /** Lead status a buyer goes back to when their booking is cancelled. */
 export const LEAD_STATUS_AFTER_CANCELLATION = 'Negotiating';
 
@@ -40,43 +43,147 @@ export const readCpAttribution = (sale) => ({
 
 /** Pure: mark one open commission invoice as cancelled (mutates it). */
 export const markCommissionInvoiceCancelled = (invoice, { actorId, actorOrgId, at = new Date() } = {}) => {
+  const { paid } = invoicePaymentFigures(invoice);
   invoice.status = 'cancelled';
   invoice.history.push({
     at,
     by: actorId,
     byOrg: actorOrgId,
     action: 'cancelled',
-    note: 'Cancelled because the underlying sale was cancelled.',
+    note: paid > 0
+      ? `Cancelled because the underlying sale was cancelled. ${rupees(paid)} was already paid and is listed to recover.`
+      : 'Cancelled because the underlying sale was cancelled.',
   });
   return invoice;
 };
 
 /**
  * Pure: apply a booking cancellation to one commission record (mutates it).
- * A record with a payout already paid is left as it is and flagged for a
- * person to reconcile; any other record is cancelled.
- * @returns {'flagged'|'cancelled'|'unchanged'}
+ * Whatever is unpaid is cancelled. If money was already paid (in full or in
+ * part), the record is still closed and the paid amount is flagged: the caller
+ * creates a "to recover" entry for it (see buildRecoveryEntry).
+ * @returns {'flagged'|'cancelled'|'unchanged'}  'flagged' = paid commission to recover
  */
 export const applySaleCancellationToCommissionRecord = (record, { actorId } = {}) => {
-  const hasPaid = (record.payouts || []).some((p) => p.status === 'paid');
+  const hasPaid =
+    (record.payouts || []).some((p) => p.status === 'paid') || recordPaymentFigures(record).paid > 0;
+  if (record.status === 'cancelled') return 'unchanged';
   if (hasPaid) {
-    record.history.push({
-      by: actorId,
-      action: 'sale_cancelled_paid_payout_warning',
-      note: 'Underlying sale was cancelled but a payout was already paid — needs manual reconciliation.',
-    });
-    return 'flagged';
-  }
-  if (record.status !== 'cancelled') {
+    const { paid } = recordPaymentFigures(record);
     record.status = 'cancelled';
     record.history.push({
       by: actorId,
-      action: 'cancelled',
-      note: 'Underlying sale was cancelled.',
+      action: 'sale_cancelled_paid_commission_to_recover',
+      note: `Underlying sale was cancelled after ${rupees(paid)} of commission was paid. ` +
+        'The unpaid part is cancelled and the paid amount is listed to recover.',
     });
-    return 'cancelled';
+    return 'flagged';
   }
-  return 'unchanged';
+  record.status = 'cancelled';
+  record.history.push({
+    by: actorId,
+    action: 'cancelled',
+    note: 'Underlying sale was cancelled.',
+  });
+  return 'cancelled';
+};
+
+/**
+ * Pure: a channel partner was taken off a booking (the booking itself stands).
+ * Mutates the commission record the same way a cancelled booking does:
+ * whatever is unpaid is cancelled, and when money was already paid the record
+ * is closed and flagged so the caller lists the paid amount to recover.
+ * @returns {'flagged'|'cancelled'|'unchanged'}  'flagged' = paid commission to recover
+ */
+export const applyAttributionRemovalToCommissionRecord = (record, { actorId } = {}) => {
+  if (record.status === 'cancelled') return 'unchanged';
+  const { paid } = recordPaymentFigures(record);
+  const hasPaid = (record.payouts || []).some((p) => p.status === 'paid') || paid > 0;
+  record.status = 'cancelled';
+  if (hasPaid) {
+    record.history.push({
+      by: actorId,
+      action: 'attribution_removed',
+      note: `Channel partner removed from the booking after ${rupees(paid)} of commission was paid. ` +
+        'The unpaid part is cancelled and the paid amount is listed to recover.',
+    });
+    return 'flagged';
+  }
+  record.history.push({
+    by: actorId,
+    action: 'cancelled',
+    note: 'CP removed from the booking attribution.',
+  });
+  return 'cancelled';
+};
+
+/**
+ * List the commission already paid on one record as "to recover", and tell the
+ * developer's commission team and the channel partner. Used when a booking is
+ * cancelled and when a channel partner is removed from a booking after being
+ * paid. One entry per commission record: when it is already listed, nothing is
+ * created and nobody is told again. Best effort — a failure is logged and
+ * never undoes the cancellation or the change of channel partner.
+ *
+ * @param {object} args
+ * @param {object} args.record   the commission record (paid in full or in part)
+ * @param {object} args.sale     the booking
+ * @param {string} [args.cause]  'booking_cancelled' (default) | 'attribution_removed'
+ * @param {object} [deps]        for tests
+ * @returns {Promise<object|null>} the entry created, or null when nothing was created
+ */
+export const listPaidCommissionToRecover = async (
+  { record, sale, reason = '', cause = 'booking_cancelled', actorId = null, actorOrgId = null, logTag = '[commissionRecovery]' },
+  deps = null
+) => {
+  try {
+    const { ChannelPartner, CommissionRecovery, Lead = null, Prospect = null, notifyUsersWithPermission } =
+      deps || (await loadDefaultDeps());
+    if (!CommissionRecovery) return null;
+
+    const cpShadow = await ChannelPartner.findById(record.channelPartner).select('channelPartnerOrg firmName').lean();
+    const cpOrgId = cpShadow?.channelPartnerOrg || null;
+    let prospectId = null;
+    if (cpOrgId && sale?.lead && Lead && Prospect) {
+      const lead = await Lead.findById(sale.lead).select('sourceProspect').lean();
+      if (lead?.sourceProspect) {
+        const prospect = await Prospect.findOne({ _id: lead.sourceProspect, organization: cpOrgId }).select('_id').lean();
+        prospectId = prospect?._id || null;
+      }
+    }
+    const entry = buildRecoveryEntry({ record, sale, cpOrgId, prospectId, reason, actorId, cause });
+    if (!entry) return null;
+    entry.organization = entry.organization || actorOrgId;
+    let created;
+    try {
+      created = await CommissionRecovery.create(entry);
+    } catch (dupErr) {
+      if (dupErr?.code === 11000) return null; // already listed
+      throw dupErr;
+    }
+
+    // Tell the developer's commission team and the channel partner.
+    try {
+      await notifyUsersWithPermission({
+        organizationId: entry.organization,
+        permission: 'channel_partners:manage_commissions',
+        ...buildRecoveryNotification({ entry: created, forCp: false, event: 'created', actorId }),
+      });
+      if (cpOrgId) {
+        await notifyUsersWithPermission({
+          organizationId: cpOrgId,
+          permission: 'cp_commission_invoices:view',
+          ...buildRecoveryNotification({ entry: created, forCp: true, event: 'created', actorId }),
+        });
+      }
+    } catch (notifyErr) {
+      console.warn(`${logTag} commission recovery notify failed (non-fatal):`, notifyErr.message);
+    }
+    return created;
+  } catch (err) {
+    console.warn(`${logTag} commission recovery entry failed (non-fatal):`, err.message);
+    return null;
+  }
 };
 
 /** Pure: the notification sent to the channel partner's side. */
@@ -99,13 +206,22 @@ const loadDefaultDeps = async () => {
     { default: CommissionRecord },
     { default: ChannelPartner },
     { createNotification, notifyUsersWithPermission },
+    { default: CommissionRecovery },
+    { default: Lead },
+    { default: Prospect },
   ] = await Promise.all([
     import('../models/commissionInvoiceModel.js'),
     import('../models/commissionRecordModel.js'),
     import('../models/channelPartnerModel.js'),
     import('./notificationService.js'),
+    import('../models/commissionRecoveryModel.js'),
+    import('../models/leadModel.js'),
+    import('../models/prospectModel.js'),
   ]);
-  return { CommissionInvoice, CommissionRecord, ChannelPartner, createNotification, notifyUsersWithPermission };
+  return {
+    CommissionInvoice, CommissionRecord, ChannelPartner, createNotification, notifyUsersWithPermission,
+    CommissionRecovery, Lead, Prospect,
+  };
 };
 
 /**
@@ -113,8 +229,9 @@ const loadDefaultDeps = async () => {
  * partner. Does nothing for a direct booking. Best effort: each step is on its
  * own, and a failure is logged and never undoes the cancellation.
  *   (a) cancel the booking's open commission invoices (draft/submitted/approved)
- *   (b) cancel its commission records, unless a payout was already paid
- *   (c) tell the channel partner's side
+ *   (b) cancel its commission records; commission already paid gets a visible
+ *       "to recover" entry (no automatic set-off) and both sides are told
+ *   (c) tell every channel partner on the booking
  *
  * @param {object} args
  * @param {object} args.sale            the cancelled Sale document
@@ -125,17 +242,19 @@ const loadDefaultDeps = async () => {
  * @param {string} [args.reason]
  * @param {string} [args.logTag]
  * @param {object} [deps]               for tests
- * @returns {Promise<{ invoicesCancelled: number, recordsCancelled: number, recordsFlagged: number, notified: boolean }>}
+ * @returns {Promise<{ invoicesCancelled: number, recordsCancelled: number, recordsFlagged: number, recoveriesCreated: number, notified: boolean }>}
  */
 export const cleanUpCommissionAfterSaleCancellation = async (
   { sale, wasCpAttributed, cpPartners = [], actorId, actorOrgId, reason, logTag = '[cancelSale]' },
   deps = null
 ) => {
-  const outcome = { invoicesCancelled: 0, recordsCancelled: 0, recordsFlagged: 0, notified: false };
+  const outcome = { invoicesCancelled: 0, recordsCancelled: 0, recordsFlagged: 0, recoveriesCreated: 0, notified: false };
   if (!wasCpAttributed) return outcome;
 
-  const { CommissionInvoice, CommissionRecord, ChannelPartner, createNotification, notifyUsersWithPermission } =
-    deps || (await loadDefaultDeps());
+  const {
+    CommissionInvoice, CommissionRecord, ChannelPartner, createNotification, notifyUsersWithPermission,
+    CommissionRecovery = null, Lead = null, Prospect = null,
+  } = deps || (await loadDefaultDeps());
 
   // (a) Cancel any open CommissionInvoice for this sale. Drafts/submitted/
   //     approved invoices should not survive a cancelled sale.
@@ -153,30 +272,49 @@ export const cleanUpCommissionAfterSaleCancellation = async (
     console.warn(`${logTag} CommissionInvoice cleanup failed (non-fatal):`, err.message);
   }
 
-  // (b) Cancel any CommissionRecord(s) for this sale with no paid payouts.
-  //     If any payout is paid, leave the record alone (manual reconciliation
-  //     needed) but append a history entry flagging it.
+  // (b) Cancel the CommissionRecord(s) for this sale. Whatever is unpaid is
+  //     cancelled; commission already paid becomes a "to recover" entry that
+  //     the developer and the channel partner both see.
+  const flaggedRecords = [];
   try {
     const records = await CommissionRecord.find({ sale: sale._id });
     for (const rec of records) {
       const result = applySaleCancellationToCommissionRecord(rec, { actorId });
+      if (result === 'unchanged') continue;
       await rec.save();
       if (result === 'cancelled') outcome.recordsCancelled += 1;
-      if (result === 'flagged') outcome.recordsFlagged += 1;
+      if (result === 'flagged') {
+        outcome.recordsFlagged += 1;
+        flaggedRecords.push(rec);
+      }
     }
   } catch (err) {
     console.warn(`${logTag} CommissionRecord cleanup failed (non-fatal):`, err.message);
   }
 
-  // (c) Notify CP side that the deal was cancelled.
+  // (b2) One "to recover" entry per record with paid commission.
+  if (CommissionRecovery) {
+    for (const rec of flaggedRecords) {
+      const created = await listPaidCommissionToRecover(
+        { record: rec, sale, reason, cause: 'booking_cancelled', actorId, actorOrgId, logTag },
+        { ChannelPartner, CommissionRecovery, Lead, Prospect, notifyUsersWithPermission }
+      );
+      if (created) outcome.recoveriesCreated += 1;
+    }
+  }
+
+  // (c) Notify every channel partner on the booking that the deal was cancelled.
   try {
-    const cpRecordId = cpPartners[0]?.channelPartner;
-    const cpShadow = cpRecordId
-      ? await ChannelPartner.findById(cpRecordId).select('channelPartnerOrg firmName').lean()
-      : null;
-    const cpOrgId = cpShadow?.channelPartnerOrg;
-    const agentUserId = cpPartners[0]?.agentUser;
-    if (cpOrgId) {
+    const seenOrgs = new Set();
+    for (const partner of cpPartners) {
+      const cpRecordId = partner?.channelPartner;
+      const cpShadow = cpRecordId
+        ? await ChannelPartner.findById(cpRecordId).select('channelPartnerOrg firmName').lean()
+        : null;
+      const cpOrgId = cpShadow?.channelPartnerOrg;
+      if (!cpOrgId || seenOrgs.has(String(cpOrgId))) continue;
+      seenOrgs.add(String(cpOrgId));
+      const agentUserId = partner.agentUser;
       const baseProps = buildSaleCancelledNotification({ sale, cpOrgId, reason, actorId });
       if (agentUserId) {
         await createNotification({ ...baseProps, recipient: agentUserId });

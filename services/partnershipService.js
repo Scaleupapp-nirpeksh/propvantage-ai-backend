@@ -36,13 +36,13 @@ export const PARTNERSHIP_TRANSITIONS = {
 export const validateTransition = (partnership, action, callerSide) => {
   const t = PARTNERSHIP_TRANSITIONS[action];
   if (!t) {
-    return { ok: false, status: 400, message: `Unknown partnership action: ${action}` };
+    return { ok: false, status: 400, message: 'Choose what to do with this partnership.' };
   }
   if (t.side !== 'any' && t.side !== callerSide) {
     return { ok: false, status: 403, message: `Your organization cannot ${action} this partnership` };
   }
   if (!t.from.includes(partnership.status)) {
-    return { ok: false, status: 409, message: `Cannot ${action} a partnership that is ${partnership.status}` };
+    return { ok: false, status: 409, message: `This partnership is ${partnership.status}, so you cannot ${action} it.` };
   }
   if (t.requiresInitiatedBy && partnership.initiatedBy !== t.requiresInitiatedBy) {
     return { ok: false, status: 409, message: `This partnership cannot be ${t.action} — it was not initiated that way` };

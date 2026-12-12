@@ -1,6 +1,8 @@
 // File: controllers/cpCommissionInvoiceController.js
 // Description: SP5+ — HTTP handlers for /api/cp/commission-invoices/*.
 //   Thin asyncHandler wrappers; all business logic lives in the service.
+//   Every invoice sent from here is the channel partner's allow-list view
+//   (utils/commissionInvoiceView.js cpInvoiceView), built inside the service.
 
 import asyncHandler from 'express-async-handler';
 import * as svc from '../services/commissionInvoiceService.js';

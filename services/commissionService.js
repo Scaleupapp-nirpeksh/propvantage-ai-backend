@@ -12,6 +12,11 @@ import Sale from '../models/salesModel.js';
 import User from '../models/userModel.js';
 import Project from '../models/projectModel.js';
 import mongoose from 'mongoose';
+import { computeCommission, partnershipTermsFor, recordPaymentFigures } from '../utils/commissionMoney.js';
+
+// Money has gone out on this record (in full or in part) — its figures are fixed.
+const hasAnyPayment = (rec) =>
+  (rec.payouts || []).some((p) => p.status === 'paid') || recordPaymentFigures(rec).paid > 0;
 
 // ─── NEW: Channel Partner Commission Engine ────────────────────────────────
 
@@ -32,64 +37,46 @@ const resolveRule = async (CommissionRule, organizationId, projectId) => {
   }).sort({ createdAt: -1 });
 };
 
-// Compute gross/tds/net + payout breakdown for one CP's share.
-//
-// 2026-05-24 lifecycle-repair (B4): when no CommissionRule matches, fall back
-// to the Prospect.commissionAgreement on the upstream sourceProspect. This
-// lets a CP-side commission agreement (e.g., "3% of sale price") still drive
-// the dev-side CommissionRecord amount in the absence of a formal dev-side
-// rule. The fallback ledger is opinionated rather than silent-zero.
-const computeAmounts = (rule, sale, sharePct, fallbackAgreement = null) => {
-  const share = (Number(sharePct) || 0) / 100;
-  let ruleAmount = 0;
-  let tdsPercent = 0;
-  let amountSource = null;
-
-  if (rule) {
-    if (rule.rate?.method === 'flat') {
-      ruleAmount = rule.rate.flatAmount || 0;
-    } else {
-      const base =
-        rule.rate?.basis === 'base_price'
-          ? sale.costSheetSnapshot?.basePrice || sale.salePrice || 0
-          : sale.salePrice || 0;
-      ruleAmount = (base * (rule.rate?.percentage || 0)) / 100;
-    }
-    tdsPercent = rule?.tdsPercent || 0;
-    amountSource = 'rule';
-  } else if (fallbackAgreement && fallbackAgreement.type && fallbackAgreement.value != null) {
-    // Phase 5.7: derive from Prospect.commissionAgreement.
-    if (fallbackAgreement.type === 'flat') {
-      ruleAmount = Number(fallbackAgreement.value) || 0;
-    } else if (fallbackAgreement.type === 'percentage') {
-      const base = sale.salePrice || 0;
-      ruleAmount = (base * (Number(fallbackAgreement.value) || 0)) / 100;
-    }
-    amountSource = 'prospect_agreement';
+// The agreed terms for each channel partner on a booking, keyed by the
+// developer's ChannelPartner record id. Terms come from the Partnership between
+// this developer and that CP's organisation, when set and valid. A firm that is
+// not on the platform has no partnership, so it has no entry.
+const resolvePartnershipTerms = async (developerOrgId, channelPartnerIds) => {
+  const byPartner = new Map();
+  if (!channelPartnerIds.length) return byPartner;
+  const { default: ChannelPartner } = await import('../models/channelPartnerModel.js');
+  const { default: Partnership } = await import('../models/partnershipModel.js');
+  const shadows = await ChannelPartner.find({
+    _id: { $in: channelPartnerIds },
+    organization: developerOrgId,
+    channelPartnerOrg: { $ne: null },
+  }).select('_id channelPartnerOrg').lean();
+  if (!shadows.length) return byPartner;
+  const partnerships = await Partnership.find({
+    developerOrg: developerOrgId,
+    channelPartnerOrg: { $in: shadows.map((s) => s.channelPartnerOrg) },
+  }).select('_id channelPartnerOrg status commissionTerms').lean();
+  for (const shadow of shadows) {
+    const partnership = partnerships.find(
+      (p) => String(p.channelPartnerOrg) === String(shadow.channelPartnerOrg)
+    );
+    const terms = partnershipTermsFor(partnership);
+    if (terms) byPartner.set(String(shadow._id), { terms, partnershipId: partnership._id });
   }
+  return byPartner;
+};
 
-  const grossAmount = Math.round(ruleAmount * share);
-  const tdsAmount = Math.round((grossAmount * tdsPercent) / 100);
-  const netAmount = grossAmount - tdsAmount;
-
-  let payouts;
-  if (rule?.payout?.schedule === 'tranches' && (rule.payout.tranches || []).length > 0) {
-    // Round each tranche, but make the last one a remainder so the payout
-    // amounts always sum to exactly netAmount (no ±₹1 rounding drift).
-    let allocated = 0;
-    const tranches = rule.payout.tranches;
-    payouts = tranches.map((t, i) => {
-      const isLast = i === tranches.length - 1;
-      const amount = isLast
-        ? netAmount - allocated
-        : Math.round((netAmount * (t.percentage || 0)) / 100);
-      allocated += amount;
-      return { label: t.label, amount, trigger: t.trigger, status: 'pending' };
-    });
-  } else {
-    payouts = [{ label: 'Full commission', amount: netAmount, trigger: 'on_booking', status: 'pending' }];
+// The history line that says where the figure came from.
+const describeRateSource = ({ rateSource, rateUsed }, rule) => {
+  if (rateSource === 'partnership_terms') {
+    return `Calculated from the terms agreed with this channel partner (${rateUsed.label})` +
+      (rule ? `; TDS and payment parts from rule "${rule.name}".` : '.');
   }
-  return { grossAmount, tdsAmount, netAmount, payouts, amountSource };
+  if (rateSource === 'commission_rule') return `Recalculated from rule "${rule.name}".`;
+  if (rateSource === 'prospect_agreement') {
+    return `No CommissionRule matched — derived from prospect commission agreement (${rateUsed.method} ${rateUsed.value}).`;
+  }
+  return 'No applicable commission rule and no fallback agreement.';
 };
 
 /**
@@ -118,23 +105,45 @@ const syncCommissionForSale = async (saleId, userId = null) => {
     const existing = await CommissionRecord.find({ sale: sale._id });
     const keepPartnerIds = new Set(partners.map((p) => String(p.channelPartner)));
 
-    // Cancel records for CPs no longer attributed — unless a payout is paid.
+    // Cancel records for CPs no longer attributed. What is unpaid is cancelled.
+    // Commission already paid to a removed CP is listed "to recover" — the
+    // same entry a cancelled booking creates — so it is not left as a history
+    // note nobody sees.
     for (const rec of existing) {
       if (!keepPartnerIds.has(String(rec.channelPartner))) {
-        const hasPaid = (rec.payouts || []).some((p) => p.status === 'paid');
+        const hasPaid = hasAnyPayment(rec);
+        const { applyAttributionRemovalToCommissionRecord, listPaidCommissionToRecover } =
+          await import('./saleCancellationService.js');
+        const result = applyAttributionRemovalToCommissionRecord(rec, { actorId: userId });
+        if (result !== 'unchanged') await rec.save();
+        // Asked every time for a paid record, not only on the first removal:
+        // there is one entry per commission record, so a second ask creates
+        // nothing, and an entry that could not be made earlier is made now.
         if (hasPaid) {
-          rec.history.push({ by: userId, action: 'attribution_removed',
-            note: 'CP removed from the booking but a payout is already paid — needs manual reconciliation.' });
-        } else if (rec.status !== 'cancelled') {
-          rec.status = 'cancelled';
-          rec.history.push({ by: userId, action: 'cancelled',
-            note: 'CP removed from the booking attribution.' });
+          await listPaidCommissionToRecover({
+            record: rec,
+            sale,
+            cause: 'attribution_removed',
+            actorId: userId,
+            actorOrgId: sale.organization,
+            logTag: '[Commission]',
+          });
         }
-        await rec.save();
       }
     }
 
     const rule = await resolveRule(CommissionRule, sale.organization, sale.project);
+
+    // Terms agreed on the partnership with each CP come before the rule.
+    let partnershipTermsByPartner = new Map();
+    try {
+      partnershipTermsByPartner = await resolvePartnershipTerms(
+        sale.organization,
+        partners.map((p) => p.channelPartner)
+      );
+    } catch (termsErr) {
+      console.warn('[Commission] partnership terms lookup failed (falling back to the rule):', termsErr.message);
+    }
 
     // 2026-05-24 lifecycle-repair (B4): when no rule matches, pull the
     // Prospect.commissionAgreement (from the upstream sourceProspect) as a
@@ -167,7 +176,7 @@ const syncCommissionForSale = async (saleId, userId = null) => {
       const rec = existing.find(
         (r) => String(r.channelPartner) === String(partner.channelPartner)
       );
-      const hasPaid = rec && (rec.payouts || []).some((p) => p.status === 'paid');
+      const hasPaid = rec && hasAnyPayment(rec);
 
       if (hasPaid) {
         // Immutable — leave amounts/payouts; just note if the share drifted.
@@ -179,15 +188,21 @@ const syncCommissionForSale = async (saleId, userId = null) => {
         continue;
       }
 
-      const { grossAmount, tdsAmount, netAmount, payouts, amountSource } = computeAmounts(
-        rule, sale, partner.sharePct, fallbackAgreement
-      );
-
-      const historyNote = rule
-        ? `Recalculated from rule "${rule.name}".`
-        : amountSource === 'prospect_agreement'
-          ? `No CommissionRule matched — derived from prospect commission agreement (${fallbackAgreement.type} ${fallbackAgreement.value}).`
-          : 'No applicable commission rule and no fallback agreement.';
+      // A record made before partnership terms were used keeps the precedence
+      // it was made with, so existing figures do not move.
+      const legacyPrecedence = Boolean(rec) && (rec.legacyPrecedence === true || !rec.rateSource);
+      const agreed = partnershipTermsByPartner.get(String(partner.channelPartner)) || null;
+      const computed = computeCommission({
+        rule,
+        partnershipTerms: agreed?.terms || null,
+        prospectAgreement: rule ? null : fallbackAgreement,
+        sale,
+        sharePct: partner.sharePct,
+        legacyPrecedence,
+      });
+      const { grossAmount, tdsAmount, netAmount, payouts, rateSource, rateUsed } = computed;
+      const partnershipId = rateSource === 'partnership_terms' ? agreed.partnershipId : null;
+      const historyNote = describeRateSource(computed, rule);
 
       if (rec) {
         rec.agent = partner.agent || null;
@@ -197,6 +212,10 @@ const syncCommissionForSale = async (saleId, userId = null) => {
         rec.tdsAmount = tdsAmount;
         rec.netAmount = netAmount;
         rec.payouts = payouts;
+        rec.rateSource = rateSource;
+        rec.rateUsed = rateUsed;
+        rec.partnership = partnershipId;
+        rec.legacyPrecedence = legacyPrecedence;
         rec.status = 'cancelled' === rec.status ? 'accrued' : rec.status;
         rec.recomputeStatus();
         rec.history.push({ by: userId, action: 'recalculated', note: historyNote });
@@ -214,6 +233,10 @@ const syncCommissionForSale = async (saleId, userId = null) => {
             tdsAmount,
             netAmount,
             payouts,
+            rateSource,
+            rateUsed,
+            partnership: partnershipId,
+            legacyPrecedence: false,
             status: 'accrued',
             history: [{ by: userId, action: 'created', note: historyNote }],
           });
@@ -223,7 +246,7 @@ const syncCommissionForSale = async (saleId, userId = null) => {
           // can configure a CommissionRule. The CP will keep waiting for the
           // 20% trigger that, when it fires, will draft an invoice with
           // baseAmount=0 — useless. Better to flag now.
-          if (!rule && !fallbackAgreement) {
+          if (rateSource === 'none') {
             try {
               const { notifyUsersWithPermission } = await import('./notificationService.js');
               await notifyUsersWithPermission({
@@ -251,7 +274,7 @@ const syncCommissionForSale = async (saleId, userId = null) => {
             sale: sale._id,
             channelPartner: partner.channelPartner,
           });
-          if (dupe && !(dupe.payouts || []).some((p) => p.status === 'paid')) {
+          if (dupe && !hasAnyPayment(dupe)) {
             dupe.agent = partner.agent || null;
             dupe.commissionRule = rule?._id || null;
             dupe.sharePct = partner.sharePct;
@@ -259,6 +282,9 @@ const syncCommissionForSale = async (saleId, userId = null) => {
             dupe.tdsAmount = tdsAmount;
             dupe.netAmount = netAmount;
             dupe.payouts = payouts;
+            dupe.rateSource = rateSource;
+            dupe.rateUsed = rateUsed;
+            dupe.partnership = partnershipId;
             dupe.recomputeStatus();
             await dupe.save();
           }
@@ -280,9 +306,17 @@ const syncCommissionForSale = async (saleId, userId = null) => {
         if (lead?.sourceProspect) {
           const prospect = await Prospect.findById(lead.sourceProspect);
           if (prospect) {
-            // Re-aggregate this CP's records (after the loop above ran).
+            // Re-aggregate THIS CP's records (after the loop above ran). On a
+            // booking shared between CPs the others' shares are not this
+            // CP's commission.
+            const { default: ChannelPartner } = await import('../models/channelPartnerModel.js');
+            const ownShadows = await ChannelPartner.find({
+              organization: sale.organization,
+              channelPartnerOrg: prospect.organization,
+            }).select('_id').lean();
             const cpRecords = await CommissionRecord.find({
               sale: sale._id,
+              channelPartner: { $in: ownShadows.map((c) => c._id) },
               status: { $ne: 'cancelled' },
             });
             const totalGross = cpRecords.reduce((s, r) => s + (r.grossAmount || 0), 0);
