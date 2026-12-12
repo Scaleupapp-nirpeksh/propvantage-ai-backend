@@ -199,7 +199,7 @@ const updateNotificationPreferences = asyncHandler(async (req, res) => {
 
   if (!preferences || typeof preferences !== 'object') {
     res.status(400);
-    throw new Error('preferences object is required');
+    throw new Error('Choose your notification settings and try again.');
   }
 
   // Build update object — only accept known notification types with boolean values

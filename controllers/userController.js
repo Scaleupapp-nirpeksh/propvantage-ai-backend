@@ -534,7 +534,7 @@ export const updateUser = asyncHandler(async (req, res) => {
       if (!targetRoleDoc) {
         return res.status(400).json({
           success: false,
-          message: 'Invalid role specified',
+          message: 'That role does not exist. Pick a role from the list.',
           code: 'INVALID_ROLE',
         });
       }
@@ -563,7 +563,7 @@ export const updateUser = asyncHandler(async (req, res) => {
       if (!validRoles.includes(role)) {
         return res.status(400).json({
           success: false,
-          message: 'Invalid role specified',
+          message: 'That role does not exist. Pick a role from the list.',
           code: 'INVALID_ROLE',
           data: { validRoles }
         });
@@ -678,7 +678,7 @@ export const updateUser = asyncHandler(async (req, res) => {
       const validationErrors = Object.values(error.errors).map(err => err.message);
       return res.status(400).json({
         success: false,
-        message: 'Validation failed',
+        message: 'Please check the details and try again.',
         errors: validationErrors,
         code: 'VALIDATION_ERROR',
       });
@@ -816,7 +816,7 @@ export const updateCurrentUserProfile = asyncHandler(async (req, res) => {
       const validationErrors = Object.values(error.errors).map(err => err.message);
       return res.status(400).json({
         success: false,
-        message: 'Validation failed',
+        message: 'Please check the details and try again.',
         errors: validationErrors,
         code: 'VALIDATION_ERROR',
       });

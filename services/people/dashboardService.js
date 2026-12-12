@@ -46,7 +46,7 @@ function validateRange(range) {
   const from = range.from instanceof Date ? range.from : new Date(range.from);
   const to   = range.to   instanceof Date ? range.to   : new Date(range.to);
   if (isNaN(from.getTime()) || isNaN(to.getTime())) {
-    const err = new Error('Invalid date range');
+    const err = new Error('Those dates do not look right. Pick the dates again.');
     err.statusCode = 400;
     throw err;
   }

@@ -21,7 +21,7 @@ import { partnerAccessScope } from '../utils/partnerAccessHelper.js';
 import { assertTransition } from '../utils/leadStatusMachine.js';
 import { derivePriorityFromTimeline } from '../utils/leadPriority.js';
 import { phoneMatchPattern, samePhone } from '../utils/phoneMatch.js';
-import { stripServerOwnedLeadFields } from '../utils/leadInput.js';
+import { stripServerOwnedLeadFields, buildChannelPartnerAttributionUpdate } from '../utils/leadInput.js';
 
 // ─── Cross-org status sync helper ─────────────────────────────────────────
 // When a developer updates a CP-attributed Lead.status (via proposal accept,
@@ -410,7 +410,7 @@ const getLeadById = asyncHandler(async (req, res) => {
     lead.assignedTo._id.toString() !== req.user._id.toString()
   ) {
     res.status(403);
-    throw new Error('You are not authorized to view this lead.');
+    throw new Error('You can only open leads that are assigned to you.');
   }
 
   // Get recent interactions count
@@ -513,7 +513,7 @@ const updateLead = asyncHandler(async (req, res) => {
     lead.assignedTo.toString() !== req.user._id.toString()
   ) {
     res.status(403);
-    throw new Error('You are not authorized to update this lead.');
+    throw new Error('You can only change leads that are assigned to you.');
   }
 
   // The enrichment sub-document is AI-owned: it is managed only by createLead
@@ -521,7 +521,16 @@ const updateLead = asyncHandler(async (req, res) => {
   // status/summary/signals cannot be forged through a plain lead update.
   // The same goes for every other server-owned field (organization, scores,
   // import keys, CP push links, status history…) and for Mongo operators.
+  // Channel partner details are merged into what is saved, never written over
+  // it: approval status, who tagged the lead, the history and each partner's
+  // own-user link stay, and a real change adds one history entry.
+  const cpAttributionUpdate = buildChannelPartnerAttributionUpdate(
+    lead.channelPartnerAttribution,
+    req.body?.channelPartnerAttribution,
+    { userId: req.user._id },
+  );
   req.body = stripServerOwnedLeadFields(req.body, { mode: 'update' });
+  delete req.body.channelPartnerAttribution;
 
   // Moving a lead to another project: the project must belong to this
   // organization and the user must have access to it (same checks as create).
@@ -567,7 +576,13 @@ const updateLead = asyncHandler(async (req, res) => {
   const shouldRecalculateScore = updatedFields.some(field => scoreAffectingFields.includes(field));
 
   // Update the lead
-  const updatedLead = await Lead.findByIdAndUpdate(req.params.id, req.body, {
+  const leadUpdate = cpAttributionUpdate
+    ? {
+        $set: { ...req.body, ...cpAttributionUpdate.set },
+        $push: { 'channelPartnerAttribution.history': cpAttributionUpdate.historyEntry },
+      }
+    : req.body;
+  const updatedLead = await Lead.findByIdAndUpdate(req.params.id, leadUpdate, {
     new: true,
     runValidators: true,
   }).populate('project', 'name location').populate('assignedTo', 'firstName lastName');
@@ -795,7 +810,7 @@ const assignLead = asyncHandler(async (req, res) => {
   
   if (!assignedTo) {
     res.status(400);
-    throw new Error('Assigned user ID is required');
+    throw new Error('Choose who to assign the lead to.');
   }
 
   const lead = await Lead.findOne({
@@ -854,7 +869,7 @@ const changeLeadStatus = asyncHandler(async (req, res) => {
     lead.assignedTo.toString() !== req.user._id.toString()
   ) {
     res.status(403);
-    throw new Error('You are not authorized to update this lead.');
+    throw new Error('You can only change leads that are assigned to you.');
   }
 
   const previousStatus = lead.status;
@@ -885,15 +900,19 @@ const bulkUpdateLeads = asyncHandler(async (req, res) => {
   const { leadIds } = req.body;
   // Server-owned fields cannot be set in bulk either.
   const updateData = stripServerOwnedLeadFields(req.body.updateData, { mode: 'update' });
+  // Channel partner details are changed one lead at a time (PUT /api/leads/:id),
+  // where they are merged into each lead's saved details and history. Writing
+  // one object over many leads here would erase that history.
+  delete updateData.channelPartnerAttribution;
 
   if (!leadIds || !Array.isArray(leadIds) || leadIds.length === 0) {
     res.status(400);
-    throw new Error('Lead IDs array is required');
+    throw new Error('Choose at least one lead.');
   }
 
   if (!updateData || Object.keys(updateData).length === 0) {
     res.status(400);
-    throw new Error('Update data is required');
+    throw new Error('Choose what to change on these leads.');
   }
 
   // Ensure leads belong to user's organization and accessible projects
@@ -905,7 +924,7 @@ const bulkUpdateLeads = asyncHandler(async (req, res) => {
 
   if (leads.length !== leadIds.length) {
     res.status(400);
-    throw new Error('Some leads not found or you do not have permission to update them');
+    throw new Error('Some of these leads could not be found, or you are not allowed to change them.');
   }
 
   // Perform bulk update
@@ -1104,7 +1123,7 @@ const getLeadRegistrations = asyncHandler(async (req, res) => {
 const decideLeadRegistration = asyncHandler(async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.id)) {
     res.status(400);
-    throw new Error('Invalid lead id');
+    throw new Error('We could not find that lead.');
   }
   const { action, note } = req.body || {};
   if (!['accept', 'reject'].includes(action)) {
@@ -1216,7 +1235,7 @@ const decideLeadRegistration = asyncHandler(async (req, res) => {
 const decideLeadProposal = asyncHandler(async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.id)) {
     res.status(400);
-    throw new Error('Invalid lead id');
+    throw new Error('We could not find that lead.');
   }
   const { action, note } = req.body || {};
   if (!['accept', 'reject'].includes(action)) {

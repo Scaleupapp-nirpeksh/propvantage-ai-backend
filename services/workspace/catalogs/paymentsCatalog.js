@@ -116,6 +116,8 @@ const paymentsCatalog = {
   label: 'Payments',
   baseModel: 'PaymentTransaction',
   projectField: 'project', // global project switcher narrows on this field
+  // Shown on every list row besides the chosen columns.
+  listFields: ['paymentPlan'],
   fields,
   scope(viewerCtx) {
     const match = { organization: viewerCtx.organization };

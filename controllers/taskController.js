@@ -8,6 +8,7 @@ import Task from '../models/taskModel.js';
 import TaskTemplate from '../models/taskTemplateModel.js';
 import User from '../models/userModel.js';
 import Role from '../models/roleModel.js';
+import { resolveTaskVisibilityMatch } from '../services/taskVisibility.js';
 import {
   notifyTaskAssigned,
   notifyTaskStatusChanged,
@@ -56,7 +57,7 @@ const createTask = asyncHandler(async (req, res) => {
     }).select('_id');
     if (!assignee) {
       res.status(400);
-      throw new Error('Assigned user not found in your organization');
+      throw new Error('The person you chose is not in your organisation.');
     }
   }
 
@@ -69,11 +70,11 @@ const createTask = asyncHandler(async (req, res) => {
     }).select('depth');
     if (!parent) {
       res.status(400);
-      throw new Error('Parent task not found in your organization');
+      throw new Error('We could not find the main task.');
     }
     if (parent.depth >= 3) {
       res.status(400);
-      throw new Error('Maximum sub-task depth (3) exceeded');
+      throw new Error('Sub-tasks can only go three levels deep.');
     }
     parentDepth = parent.depth + 1;
   }
@@ -161,37 +162,14 @@ const getTasks = asyncHandler(async (req, res) => {
 
   const query = { organization: req.user.organization };
 
-  // Permission-based scoping
-  const userPerms = req.userPermissions || [];
-  if (userPerms.includes('tasks:view_all')) {
-    // See all org tasks — no additional filter
-  } else if (userPerms.includes('tasks:view_team')) {
-    // See own tasks + tasks assigned to subordinates
-    const subordinates = await User.find({
-      organization: req.user.organization,
-      'roleRef': { $exists: true },
-    })
-      .populate('roleRef', 'level')
-      .select('_id roleRef');
-
-    const subordinateIds = subordinates
-      .filter((u) => u.roleRef && u.roleRef.level > req.userRoleLevel)
-      .map((u) => u._id);
-
-    subordinateIds.push(req.user._id);
-    query.$or = [
-      { assignedTo: { $in: subordinateIds } },
-      { createdBy: req.user._id },
-      { watchers: req.user._id },
-    ];
-  } else {
-    // Basic view — only own tasks
-    query.$or = [
-      { assignedTo: req.user._id },
-      { createdBy: req.user._id },
-      { watchers: req.user._id },
-    ];
-  }
+  // Permission-based scoping (own / team / everything) — the same rule the
+  // Workspace tasks source uses (services/taskVisibility.js).
+  Object.assign(query, await resolveTaskVisibilityMatch({
+    organization: req.user.organization,
+    userId: req.user._id,
+    permissions: req.userPermissions || [],
+    roleLevel: req.userRoleLevel,
+  }));
 
   // Apply filters
   if (status) query.status = status;
@@ -365,7 +343,7 @@ const updateTask = asyncHandler(async (req, res) => {
     }).select('_id');
     if (!newAssignee) {
       res.status(400);
-      throw new Error('Assigned user not found in your organization');
+      throw new Error('The person you chose is not in your organisation.');
     }
     changes.push({
       action: 'reassigned',
@@ -663,7 +641,7 @@ const createSubTask = asyncHandler(async (req, res) => {
 
   if (parentTask.depth >= 3) {
     res.status(400);
-    throw new Error('Maximum sub-task depth (3) exceeded');
+    throw new Error('Sub-tasks can only go three levels deep.');
   }
 
   const { title, description, category, priority, assignedTo, dueDate, checklist } =
@@ -995,11 +973,11 @@ const bulkAssign = asyncHandler(async (req, res) => {
 
   if (!taskIds || !Array.isArray(taskIds) || taskIds.length === 0) {
     res.status(400);
-    throw new Error('taskIds array is required');
+    throw new Error('Choose at least one task.');
   }
   if (!assignedTo) {
     res.status(400);
-    throw new Error('assignedTo is required');
+    throw new Error('Choose who to assign the tasks to.');
   }
 
   // Validate assignee
@@ -1009,7 +987,7 @@ const bulkAssign = asyncHandler(async (req, res) => {
   }).select('_id firstName lastName');
   if (!assignee) {
     res.status(400);
-    throw new Error('Assigned user not found in your organization');
+    throw new Error('The person you chose is not in your organisation.');
   }
 
   const result = await Task.updateMany(
@@ -1064,11 +1042,11 @@ const bulkUpdateStatus = asyncHandler(async (req, res) => {
 
   if (!taskIds || !Array.isArray(taskIds) || taskIds.length === 0) {
     res.status(400);
-    throw new Error('taskIds array is required');
+    throw new Error('Choose at least one task.');
   }
   if (!status) {
     res.status(400);
-    throw new Error('status is required');
+    throw new Error('Choose a status.');
   }
 
   const tasks = await Task.find({

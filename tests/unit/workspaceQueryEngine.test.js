@@ -90,7 +90,9 @@ describe('runQueryPlan — list mode', () => {
   it('(a) cross-org isolation: an Org A owner never sees Org B rows', async () => {
     const { rows, total } = await runQueryPlan(stalePlan(), ownerViewer(ORG_A));
     expect(total).toBe(2); // two stale CP leads in Org A (PROJ_A1 + PROJ_A2)
-    rows.forEach((r) => expect(r.organization.toString()).toBe(ORG_A.toString()));
+    // List rows carry only the catalog's columns, so check the tenant in the database.
+    const orgs = await Lead.find({ _id: { $in: rows.map((r) => r._id) } }).distinct('organization');
+    expect(orgs.map(String)).toEqual([ORG_A.toString()]);
   });
 
   it('(b) project-access scoping: a user limited to PROJ_A1 only sees that project', async () => {
@@ -413,7 +415,9 @@ describe('runQueryPlan — projects module', () => {
     // Use a no-filter plan via a status in both values
     const plan = projectsPlan([{ field: 'status', op: 'in', value: ['launched', 'planning', 'completed', 'on-hold', 'pre-launch', 'under-construction'] }]);
     const { rows } = await runQueryPlan(plan, ownerViewer(ORG_A));
-    rows.forEach((r) => expect(r.organization.toString()).toBe(ORG_A.toString()));
+    // List rows carry only the catalog's columns, so check the tenant in the database.
+    const orgs = await Project.find({ _id: { $in: rows.map((r) => r._id) } }).distinct('organization');
+    expect(orgs.map(String)).toEqual([ORG_A.toString()]);
   });
 
   it('status filter returns only matching rows (launched)', async () => {
@@ -528,7 +532,9 @@ describe('runQueryPlan — supportTickets module', () => {
 
   it('cross-org isolation: an Org A owner never sees Org B tickets', async () => {
     const { rows } = await runQueryPlan(ticketsPlan(), ownerViewer(ORG_A));
-    rows.forEach((r) => expect(r.organization.toString()).toBe(ORG_A.toString()));
+    // List rows carry only the catalog's columns, so check the tenant in the database.
+    const orgs = await SupportTicket.find({ _id: { $in: rows.map((r) => r._id) } }).distinct('organization');
+    expect(orgs.map(String)).toEqual([ORG_A.toString()]);
     expect(rows.some((r) => r.displayId === 'TKT-B0001')).toBe(false);
   });
 
@@ -582,5 +588,87 @@ describe('runQueryPlan — supportTickets module', () => {
       metricConfig: { agg: 'count', field: null },
     });
     expect(value).toBe(2); // only the two Org A tickets
+  });
+});
+
+// ─── List rows carry only the catalog's columns ───────────────────────────────
+describe('runQueryPlan — list rows hold only catalog columns', () => {
+  const ORG_P = new mongoose.Types.ObjectId();
+  beforeAll(async () => {
+    // Raw insert: the stored document as Mongo holds it (PAN already encrypted).
+    await Lead.collection.insertOne({
+      organization: ORG_P, project: new mongoose.Types.ObjectId(), firstName: 'Kyc', lastName: 'Buyer',
+      phone: '9111111111', email: 'kyc@example.com', status: 'New', source: 'Website', score: 10,
+      notes: 'private note', address: '12 Hill Road',
+      kyc: { pan: 'enc:v1:abcdef', aadhaarLast4: '1234', status: 'complete' },
+      coApplicants: [{ name: 'Co', pan: 'enc:v1:zzzz', aadhaarLast4: '9999' }],
+      requirements: { unitType: '2BHK', timeline: 'immediate' },
+      budget: { min: 1, max: 2, budgetSource: 'bank_loan' },
+      createdAt: new Date(), updatedAt: new Date(),
+    });
+  });
+
+  it('a lead row has its columns, name and _id — and no KYC, co-applicants, notes or tenant fields', async () => {
+    const { rows, total } = await runQueryPlan(
+      { module: 'leads', filters: [{ field: 'status', op: 'is', value: 'New' }], limit: 10 },
+      ownerViewer(ORG_P),
+    );
+    expect(total).toBe(1);
+    const row = rows[0];
+    expect(row._id).toBeTruthy();
+    expect(row).toMatchObject({ firstName: 'Kyc', lastName: 'Buyer', phone: '9111111111', status: 'New', source: 'Website', score: 10 });
+    expect(row.requirements).toEqual({ unitType: '2BHK' });
+    expect(row.budget).toEqual({ min: 1, max: 2 });
+    for (const hidden of ['kyc', 'coApplicants', 'notes', 'address', 'email', 'organization', 'channelPartnerAttribution', 'updatedAt']) {
+      expect(row).not.toHaveProperty(hidden);
+    }
+    expect(JSON.stringify(row)).not.toMatch(/enc:v1|aadhaar|pan"/i);
+  });
+});
+
+// ─── Tasks are limited to what the viewer may see ─────────────────────────────
+describe('runQueryPlan — tasks follow the task list rule (own / team / all)', () => {
+  const ORG_T = new mongoose.Types.ObjectId();
+  const ME = new mongoose.Types.ObjectId();
+  const JUNIOR = new mongoose.Types.ObjectId();
+  const PEER = new mongoose.Types.ObjectId();
+  const plan = { module: 'tasks', filters: [{ field: 'status', op: 'is', value: 'Open' }], limit: 50 };
+  const viewer = (permissions, extra = {}) => ({
+    organization: ORG_T, userId: ME, accessibleProjectIds: [], isOwner: false, permissions, roleLevel: 3, ...extra,
+  });
+  const titles = (rows) => rows.map((r) => r.title).sort();
+
+  beforeAll(async () => {
+    const task = (title, over) => ({ organization: ORG_T, title, status: 'Open', priority: 'Medium', category: 'General', watchers: [], ...over });
+    await mongoose.connection.collection('tasks').insertMany([
+      task('mine', { assignedTo: ME, createdBy: PEER }),
+      task('i-created', { assignedTo: PEER, createdBy: ME }),
+      task('i-watch', { assignedTo: PEER, createdBy: PEER, watchers: [ME] }),
+      task('juniors', { assignedTo: JUNIOR, createdBy: PEER }),
+      task('peers', { assignedTo: PEER, createdBy: PEER }),
+      task('other-org', { organization: new mongoose.Types.ObjectId(), assignedTo: ME, createdBy: ME }),
+    ]);
+  });
+
+  it('tasks:view only → own tasks (assigned, created or watching), never the whole organisation', async () => {
+    const { rows, total } = await runQueryPlan(plan, viewer(['tasks:view']));
+    expect(titles(rows)).toEqual(['i-created', 'i-watch', 'mine']);
+    expect(total).toBe(3);
+  });
+
+  it('tasks:view_team → own tasks plus tasks assigned to the team', async () => {
+    const { rows } = await runQueryPlan(plan, viewer(['tasks:view', 'tasks:view_team'], { teamUserIds: [JUNIOR] }));
+    expect(titles(rows)).toEqual(['i-created', 'i-watch', 'juniors', 'mine']);
+  });
+
+  it('tasks:view_all and owners → every task in the organisation, and only that organisation', async () => {
+    const all = ['i-created', 'i-watch', 'juniors', 'mine', 'peers'];
+    expect(titles((await runQueryPlan(plan, viewer(['tasks:view', 'tasks:view_all']))).rows)).toEqual(all);
+    expect(titles((await runQueryPlan(plan, viewer([], { isOwner: true }))).rows)).toEqual(all);
+  });
+
+  it('the count on a number card follows the same rule', async () => {
+    const { value } = await runQueryPlan(plan, viewer(['tasks:view']), { renderMode: 'metric', metricConfig: { agg: 'count', field: null } });
+    expect(value).toBe(3);
   });
 });

@@ -458,6 +458,21 @@ const leadSchema = new mongoose.Schema(
           by: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
           action: { type: String },
           note: { type: String },
+          // Set when a lead edit changed the channel partner details: how
+          // things stood just before, so the earlier attribution is not lost.
+          previousViaChannelPartner: { type: Boolean },
+          previousPartners: {
+            type: [
+              {
+                _id: false,
+                channelPartner: { type: mongoose.Schema.Types.ObjectId, ref: 'ChannelPartner' },
+                agent: { type: mongoose.Schema.Types.ObjectId, ref: 'ChannelPartnerAgent', default: null },
+                agentUser: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+                sharePct: { type: Number, default: 0 },
+              },
+            ],
+            default: undefined,
+          },
         },
       ],
     }

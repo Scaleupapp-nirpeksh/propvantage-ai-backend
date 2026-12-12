@@ -237,7 +237,7 @@ export const createPartnership = asyncHandler(async (req, res) => {
 export const transitionPartnership = asyncHandler(async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.id)) {
     res.status(400);
-    throw new Error('Invalid partnership id');
+    throw new Error('We could not find that partnership.');
   }
   const partnership = await Partnership.findById(req.params.id);
   if (!partnership) {
@@ -441,7 +441,7 @@ export const listPartnerships = asyncHandler(async (req, res) => {
 export const getPartnership = asyncHandler(async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.id)) {
     res.status(400);
-    throw new Error('Invalid partnership id');
+    throw new Error('We could not find that partnership.');
   }
   const partnership = await Partnership.findById(req.params.id)
     .populate('developerOrg', 'name city type category portfolioProfile contactInfo')

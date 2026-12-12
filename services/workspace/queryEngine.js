@@ -4,6 +4,7 @@
 // accessibleProjectIds via catalog.scope), and runs it in list or metric mode.
 //
 //   runQueryPlan(plan, viewerCtx)                                   -> { rows, total }
+//     (each row: _id + the catalog's columns and listFields only — listProjection.js)
 //   runQueryPlan(plan, viewerCtx, { renderMode:'metric', metricConfig }) -> { value, breakdown }
 //
 // Security: scoping is taken from viewerCtx (built from the authenticated req in
@@ -16,6 +17,7 @@
 import mongoose from 'mongoose';
 import { validateQueryPlan } from './queryPlanSchema.js';
 import { getCatalog } from './catalogs/index.js';
+import { buildListProjection, stripSensitiveFields } from './listProjection.js';
 
 /** Build a field-key -> FieldDescriptor lookup for a catalog. */
 const indexFields = (catalog) => {
@@ -160,7 +162,8 @@ export const runQueryPlan = async (plan, viewerCtx, opts = {}) => {
   const pipeline = [];
 
   // 1) Base scope ($match): org + project-access (from the viewer, not the plan).
-  const baseMatch = catalog.scope(viewerCtx);
+  //    scope() may be async (tasks looks up the viewer's team).
+  const baseMatch = await catalog.scope(viewerCtx);
   // Global project switcher: if the viewer selected one project, narrow to it —
   // but ONLY if it is within their access (owner, or in accessibleProjectIds).
   // This can only ever narrow the access scope, never widen it.
@@ -237,7 +240,14 @@ export const runQueryPlan = async (plan, viewerCtx, opts = {}) => {
   const sortStage = validPlan.sort
     ? [{ $sort: { [validPlan.sort.field]: validPlan.sort.dir === 'asc' ? 1 : -1 } }]
     : [];
-  const rowsPipeline = [...pipeline, ...displayStages, ...sortStage, { $limit: validPlan.limit }];
+  // Last stage: keep only the catalog's columns (+ _id and the row's name
+  // fields). The stored document — KYC, bank details, notes, history — never
+  // leaves the database for a list.
+  const rowsPipeline = [
+    ...pipeline, ...displayStages, ...sortStage,
+    { $limit: validPlan.limit },
+    { $project: buildListProjection(catalog) },
+  ];
 
   const [countRes, rows] = await Promise.all([
     Model.aggregate(countPipeline),
@@ -248,6 +258,7 @@ export const runQueryPlan = async (plan, viewerCtx, opts = {}) => {
   // intermediate values with "__") so they never leak into API responses.
   for (const row of rows) {
     for (const k of Object.keys(row)) if (k.startsWith('__')) delete row[k];
+    stripSensitiveFields(row);
   }
   return { rows, total: countRes[0]?.total || 0 };
 };

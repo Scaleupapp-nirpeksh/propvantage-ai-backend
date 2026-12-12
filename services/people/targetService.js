@@ -92,7 +92,7 @@ export async function getOrSeedTarget(orgId, userId, periodStart) {
  * @param {Date} periodStart
  * @param {object} targets - plain targets object (salesCount, salesValue, …)
  * @returns {Promise<object>} upserted PerformanceTarget document
- * @throws {Error} 403 authorization error when actor is not above the target user
+ * @throws {Error} 403 when the target user does not report to the person setting it
  */
 export async function setTarget(actor, userId, periodStart, targets) {
   const uid = toObjectId(userId);
@@ -100,7 +100,7 @@ export async function setTarget(actor, userId, periodStart, targets) {
 
   // Self-targeting guard: a user cannot set their own target
   if (actorId.equals(uid)) {
-    const err = new Error('Not authorized: actor is not above the target user in the hierarchy');
+    const err = new Error('You cannot set your own target. Ask the person you report to.');
     err.statusCode = 403;
     throw err;
   }
@@ -113,7 +113,7 @@ export async function setTarget(actor, userId, periodStart, targets) {
     subtree.userIds.some((id) => id.equals(uid));
 
   if (!isAuthorized) {
-    const err = new Error('Not authorized: actor is not above the target user in the hierarchy');
+    const err = new Error('You can only set targets for people who report to you.');
     err.statusCode = 403;
     throw err;
   }

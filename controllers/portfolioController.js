@@ -47,7 +47,7 @@ export const updateMyPortfolioProfile = asyncHandler(async (req, res) => {
 export const updateProjectPortfolio = asyncHandler(async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.id)) {
     res.status(400);
-    throw new Error('Invalid project id');
+    throw new Error('We could not find that project.');
   }
   const project = await Project.findOne({
     _id: req.params.id,
@@ -78,7 +78,7 @@ export const updateProjectPortfolio = asyncHandler(async (req, res) => {
 export const getPortfolioView = asyncHandler(async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.organizationId)) {
     res.status(400);
-    throw new Error('Invalid organization id');
+    throw new Error('We could not find that organisation.');
   }
   const portfolio = await getDeveloperPortfolio(req.params.organizationId);
   if (!portfolio) {

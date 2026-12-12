@@ -301,7 +301,7 @@ const bulkAnalyzeConversations = asyncHandler(async (req, res) => {
 
   if (!leadIds || !Array.isArray(leadIds) || leadIds.length === 0) {
     res.status(400);
-    throw new Error('Lead IDs array is required');
+    throw new Error('Choose at least one lead.');
   }
 
   if (leadIds.length > 50) {

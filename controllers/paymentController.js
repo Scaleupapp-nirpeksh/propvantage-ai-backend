@@ -29,7 +29,7 @@ const createNewPaymentPlan = asyncHandler(async (req, res) => {
   // Validate input
   if (!saleId || !templateName) {
     res.status(400);
-    throw new Error('Sale ID and template name are required.');
+    throw new Error('Choose a booking and a payment plan template.');
   }
 
   // Check if sale exists and belongs to organization
@@ -40,7 +40,7 @@ const createNewPaymentPlan = asyncHandler(async (req, res) => {
 
   if (!sale) {
     res.status(404);
-    throw new Error('Sale not found or access denied.');
+    throw new Error('We could not find that booking, or you are not allowed to see it.');
   }
 
   verifyProjectAccess(req, res, sale.project);
@@ -343,7 +343,7 @@ const recordPayment = asyncHandler(async (req, res) => {
   }
   if (!paymentPlanId && !saleId) {
     res.status(400);
-    throw new Error('A payment plan or sale reference is required.');
+    throw new Error('Choose the booking or payment plan this payment is for.');
   }
 
   let paymentPlan;
@@ -446,7 +446,7 @@ const updatePaymentTransactionAmount = asyncHandler(async (req, res) => {
 
   if (!transaction) {
     res.status(404);
-    throw new Error('Payment transaction not found.');
+    throw new Error('Payment not found.');
   }
 
   verifyProjectAccess(req, res, transaction.project);
@@ -535,7 +535,7 @@ const verifyPaymentTransaction = asyncHandler(async (req, res) => {
 
   if (!transaction) {
     res.status(404);
-    throw new Error('Payment transaction not found.');
+    throw new Error('Payment not found.');
   }
 
   verifyProjectAccess(req, res, transaction.project);

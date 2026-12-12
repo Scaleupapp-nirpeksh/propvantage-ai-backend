@@ -84,7 +84,7 @@ const createRole = asyncHandler(async (req, res) => {
 
   if (!name || level === undefined || !permissions || !Array.isArray(permissions)) {
     res.status(400);
-    throw new Error('Name, level, and permissions array are required');
+    throw new Error('Give the role a name, a level and its permissions.');
   }
 
   // Validate permissions exist in the catalog
@@ -97,7 +97,7 @@ const createRole = asyncHandler(async (req, res) => {
   // Cannot create roles at same or higher level than requester
   if (level <= req.userRoleLevel) {
     res.status(403);
-    throw new Error('Cannot create a role at or above your own hierarchy level');
+    throw new Error('You can only create roles that are below your own role.');
   }
 
   // Check for duplicate slug in org
@@ -164,7 +164,7 @@ const updateRole = asyncHandler(async (req, res) => {
   // Cannot modify roles at same or higher level than requester
   if (role.level <= req.userRoleLevel) {
     res.status(403);
-    throw new Error('Cannot modify a role at or above your own hierarchy level');
+    throw new Error('You can only change roles that are below your own role.');
   }
 
   const { name, description, level, permissions } = req.body;
@@ -187,7 +187,7 @@ const updateRole = asyncHandler(async (req, res) => {
   if (level !== undefined) {
     if (level <= req.userRoleLevel) {
       res.status(403);
-      throw new Error('Cannot set role level at or above your own hierarchy level');
+      throw new Error('The level of a role must stay below your own role.');
     }
     role.level = level;
   }
@@ -226,7 +226,7 @@ const deleteRole = asyncHandler(async (req, res) => {
 
   if (role.level <= req.userRoleLevel) {
     res.status(403);
-    throw new Error('Cannot delete a role at or above your own hierarchy level');
+    throw new Error('You can only delete roles that are below your own role.');
   }
 
   // Check if users are assigned to this role
@@ -331,7 +331,7 @@ const transferOwnership = asyncHandler(async (req, res) => {
 
   if (!newOwnerId) {
     res.status(400);
-    throw new Error('newOwnerId is required');
+    throw new Error('Choose the person who should become the new owner.');
   }
 
   const newOwner = await User.findOne({
@@ -342,7 +342,7 @@ const transferOwnership = asyncHandler(async (req, res) => {
 
   if (!newOwner) {
     res.status(404);
-    throw new Error('Target user not found or inactive');
+    throw new Error('We could not find that person, or their account is switched off.');
   }
 
   if (newOwner._id.toString() === req.user._id.toString()) {

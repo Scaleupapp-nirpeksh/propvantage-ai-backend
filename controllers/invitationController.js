@@ -211,7 +211,7 @@ export const generateInvitationLink = async (req, res) => {
     if (validationErrors.length > 0) {
       return res.status(400).json({
         success: false,
-        message: 'Validation failed',
+        message: 'Please check the details and try again.',
         errors: validationErrors,
         code: 'VALIDATION_ERROR',
       });
@@ -411,7 +411,7 @@ export const generateInvitationLink = async (req, res) => {
       const validationErrors = Object.values(error.errors).map(err => err.message);
       return res.status(400).json({
         success: false,
-        message: 'Validation failed',
+        message: 'Please check the details and try again.',
         errors: validationErrors,
         code: 'VALIDATION_ERROR',
       });
@@ -458,7 +458,7 @@ export const verifyInvitationToken = async (req, res) => {
     if (!userId || !/^[0-9a-fA-F]{24}$/.test(userId)) {
       return res.status(400).json({
         success: false,
-        message: 'Invalid user ID format',
+        message: 'We could not find that person.',
         code: 'INVALID_USER_ID',
       });
     }
@@ -478,7 +478,7 @@ export const verifyInvitationToken = async (req, res) => {
     if (!user) {
       return res.status(404).json({
         success: false,
-        message: 'Invalid invitation token or user not found',
+        message: 'This invitation link no longer works. Ask for a new invitation.',
         code: 'INVITATION_NOT_FOUND',
       });
     }
@@ -619,7 +619,7 @@ export const acceptInvitation = async (req, res) => {
     if (!user) {
       return res.status(404).json({
         success: false,
-        message: 'Invalid invitation token or user not found',
+        message: 'This invitation link no longer works. Ask for a new invitation.',
         code: 'INVITATION_NOT_FOUND',
       });
     }
@@ -688,7 +688,7 @@ export const acceptInvitation = async (req, res) => {
       const validationErrors = Object.values(error.errors).map(err => err.message);
       return res.status(400).json({
         success: false,
-        message: 'Validation failed',
+        message: 'Please check the details and try again.',
         errors: validationErrors,
         code: 'VALIDATION_ERROR',
       });

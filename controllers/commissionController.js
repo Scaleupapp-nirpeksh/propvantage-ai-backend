@@ -41,7 +41,7 @@ const createCommissionStructure = asyncHandler(async (req, res) => {
   const validation = validateCommissionStructure(structureData);
   if (!validation.isValid) {
     res.status(400);
-    throw new Error(`Validation failed: ${validation.errors.join(', ')}`);
+    throw new Error(`Please fix these and try again: ${validation.errors.join(', ')}`);
   }
 
   try {
@@ -166,7 +166,7 @@ const updateCommissionStructure = asyncHandler(async (req, res) => {
   const validation = validateCommissionStructure({ ...structure.toObject(), ...updateData });
   if (!validation.isValid) {
     res.status(400);
-    throw new Error(`Validation failed: ${validation.errors.join(', ')}`);
+    throw new Error(`Please fix these and try again: ${validation.errors.join(', ')}`);
   }
 
   try {
@@ -252,7 +252,7 @@ const createCommissionForSaleEndpoint = asyncHandler(async (req, res) => {
 
   if (!saleId || !partnerId || !commissionStructureId || !unitType) {
     res.status(400);
-    throw new Error('Sale ID, partner ID, commission structure ID, and unit type are required');
+    throw new Error('Choose the booking, the channel partner, the commission structure and the unit type.');
   }
 
   try {
@@ -533,7 +533,7 @@ const bulkApproveCommissionsEndpoint = asyncHandler(async (req, res) => {
 
   if (!commissionIds || !Array.isArray(commissionIds) || commissionIds.length === 0) {
     res.status(400);
-    throw new Error('Commission IDs array is required');
+    throw new Error('Choose at least one commission.');
   }
 
   // TODO: Add project access filter via service layer — bulk operations need per-commission project verification
@@ -610,7 +610,7 @@ const processBulkCommissionPayments = asyncHandler(async (req, res) => {
 
   if (!commissionIds || !Array.isArray(commissionIds) || commissionIds.length === 0) {
     res.status(400);
-    throw new Error('Commission IDs array is required');
+    throw new Error('Choose at least one commission.');
   }
 
   if (!paymentData || !paymentData.paymentMethod) {

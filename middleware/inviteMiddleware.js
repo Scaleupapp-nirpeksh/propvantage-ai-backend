@@ -479,7 +479,7 @@ export const handleInvitationErrors = (error, req, res, next) => {
     case INVITE_MIDDLEWARE_CONFIG.ERRORS.INVALID_TOKEN:
       return res.status(400).json({
         success: false,
-        message: 'Invalid invitation token',
+        message: 'This invitation link no longer works. Ask for a new invitation.',
         error: error.message,
         code: 'INVALID_TOKEN',
       });

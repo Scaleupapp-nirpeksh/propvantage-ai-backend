@@ -597,7 +597,7 @@ const getUnitById = asyncHandler(async (req, res) => {
   // Validate ObjectId format
   if (!mongoose.Types.ObjectId.isValid(id)) {
     res.status(400);
-    throw new Error('Invalid unit ID format');
+    throw new Error('We could not find that unit.');
   }
 
   let populateFields = ['project'];
@@ -638,7 +638,7 @@ const updateUnit = asyncHandler(async (req, res) => {
   // Validate ObjectId format
   if (!mongoose.Types.ObjectId.isValid(id)) {
     res.status(400);
-    throw new Error('Invalid unit ID format');
+    throw new Error('We could not find that unit.');
   }
 
   // Remove fields that shouldn't be updated directly
@@ -755,7 +755,7 @@ const deleteUnit = asyncHandler(async (req, res) => {
   // Validate ObjectId format
   if (!mongoose.Types.ObjectId.isValid(id)) {
     res.status(400);
-    throw new Error('Invalid unit ID format');
+    throw new Error('We could not find that unit.');
   }
 
   const unit = await Unit.findOne({
@@ -777,7 +777,7 @@ const deleteUnit = asyncHandler(async (req, res) => {
     
     if (saleExists) {
       res.status(400);
-      throw new Error('Cannot delete unit with existing sales records');
+      throw new Error('This unit has a booking, so it cannot be deleted.');
     }
   } catch (importError) {
     // Sale model may not exist in all setups

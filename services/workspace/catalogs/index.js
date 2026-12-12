@@ -22,7 +22,9 @@
 // @property {string} label
 // @property {string} baseModel
 // @property {FieldDescriptor[]} fields
-// @property {(viewerCtx: object) => object} scope
+// @property {string} [projectField]   field the global project switcher narrows on
+// @property {string[]} [listFields]   plain fields every list row carries besides its columns
+// @property {(viewerCtx: object) => object|Promise<object>} scope
 
 import { leadsCatalog } from './leadsCatalog.js';
 import salesCatalog from './salesCatalog.js';

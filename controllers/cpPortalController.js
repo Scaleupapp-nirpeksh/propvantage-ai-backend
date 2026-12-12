@@ -37,7 +37,7 @@ export const updateOrgProfile = asyncHandler(async (req, res) => {
   if (category !== undefined) {
     if (!CP_CATEGORIES.includes(category)) {
       res.status(400);
-      throw new Error('Invalid channel partner category');
+      throw new Error('Choose a channel partner category from the list.');
     }
     org.category = category;
   }
@@ -81,7 +81,7 @@ export const changeMemberRole = asyncHandler(async (req, res) => {
   const { roleId } = req.body;
   if (!mongoose.isValidObjectId(req.params.userId) || !mongoose.isValidObjectId(roleId)) {
     res.status(400);
-    throw new Error('Invalid user or role id');
+    throw new Error('We could not find that person or role.');
   }
   const member = await User.findOne({
     _id: req.params.userId,
@@ -203,7 +203,7 @@ export const generateCpInvitationLink = asyncHandler(async (req, res) => {
 export const deactivateMember = asyncHandler(async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.userId)) {
     res.status(400);
-    throw new Error('Invalid user id');
+    throw new Error('We could not find that person.');
   }
   const member = await User.findOne({
     _id: req.params.userId,

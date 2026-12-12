@@ -58,7 +58,7 @@ export function parseRange(query) {
     const from = new Date(query.from);
     const to   = new Date(query.to);
     if (isNaN(from.getTime()) || isNaN(to.getTime())) {
-      const err = new Error('Invalid ?from or ?to date');
+      const err = new Error('Those dates do not look right. Pick the dates again.');
       err.statusCode = 400;
       throw err;
     }

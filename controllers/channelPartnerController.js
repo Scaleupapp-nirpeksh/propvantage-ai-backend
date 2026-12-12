@@ -43,7 +43,7 @@ const createChannelPartner = asyncHandler(async (req, res) => {
   const VALID_CATEGORIES = ['broker_firm', 'individual_agent', 'corporate', 'digital_aggregator'];
   if (req.body.category !== undefined && !VALID_CATEGORIES.includes(req.body.category)) {
     res.status(400);
-    throw new Error('Invalid channel partner category');
+    throw new Error('Choose a channel partner category from the list.');
   }
 
   const { organization, onboardedBy, approvedProjects, ...body } = req.body;
@@ -117,7 +117,7 @@ const updateChannelPartner = asyncHandler(async (req, res) => {
   const VALID_CATEGORIES = ['broker_firm', 'individual_agent', 'corporate', 'digital_aggregator'];
   if (req.body.category !== undefined && !VALID_CATEGORIES.includes(req.body.category)) {
     res.status(400);
-    throw new Error('Invalid channel partner category');
+    throw new Error('Choose a channel partner category from the list.');
   }
 
   // organization / onboardedBy are immutable via this endpoint
@@ -352,7 +352,7 @@ const markPayoutPaid = asyncHandler(async (req, res) => {
   });
   if (!record) {
     res.status(404);
-    throw new Error('Commission record not found');
+    throw new Error('Commission not found.');
   }
   const idx = Number(req.params.index);
   const payout = record.payouts[idx];

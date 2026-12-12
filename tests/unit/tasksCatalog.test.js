@@ -61,7 +61,7 @@ describe('tasksCatalog', () => {
     });
   });
 
-  it('scope: owner → org only', () => {
-    expect(tasksCatalog.scope(viewerCtx)).toEqual({ organization: viewerCtx.organization });
+  it('scope: owner → org only', async () => {
+    expect(await tasksCatalog.scope(viewerCtx)).toEqual({ organization: viewerCtx.organization });
   });
 });

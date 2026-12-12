@@ -145,7 +145,7 @@ const createPaymentPlanTemplate = asyncHandler(async (req, res) => {
   // Validate required fields
   if (!name || !planType || !installments || !Array.isArray(installments)) {
     res.status(400);
-    throw new Error('Name, plan type, and installments array are required.');
+    throw new Error('Give the plan a name, a type and at least one installment.');
   }
 
   // Validate installments total percentage

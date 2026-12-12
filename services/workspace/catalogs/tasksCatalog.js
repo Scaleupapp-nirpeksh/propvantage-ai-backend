@@ -1,12 +1,14 @@
 // File: services/workspace/catalogs/tasksCatalog.js
 // Description: Field catalog for the Tasks module. Enums imported from the Task
 //   model so they never drift. Derived: assignedToMe (resolves against the
-//   viewer), daysOverdue. Spec §3.1. Tasks are org-scoped (no project field on
-//   the model), so scope() is org-only.
+//   viewer), daysOverdue. Spec §3.1. Tasks have no project field, so scope()
+//   is the organisation plus what the viewer may see: their own tasks, their
+//   team's, or every task — the same rule as GET /api/tasks.
 
 import mongoose from 'mongoose';
 import { TASK_STATUSES, TASK_PRIORITIES, TASK_CATEGORIES } from '../../../models/taskModel.js';
 import { OPERATORS, buildMatch } from '../operators.js';
+import { resolveTaskVisibilityMatch } from '../../taskVisibility.js';
 
 const { ObjectId } = mongoose.Types;
 
@@ -109,8 +111,10 @@ const fields = [
 ];
 
 /**
- * Catalog module object. `scope(viewerCtx)` returns an org-only $match because
- * Task has no `project` field — it is purely org-scoped.
+ * Catalog module object. `scope(viewerCtx)` resolves to the base $match: the
+ * organisation, narrowed to the tasks this viewer may see (own / team / all —
+ * services/taskVisibility.js). Owners see every task. It is async because the
+ * team rule needs the list of people below the viewer.
  * @type {import('./index.js').CatalogModule}
  */
 const tasksCatalog = {
@@ -118,9 +122,21 @@ const tasksCatalog = {
   label: 'Tasks',
   baseModel: 'Task',
   fields,
-  scope(viewerCtx) {
-    // Task has no project field; org is the only tenant boundary here.
-    return { organization: viewerCtx.organization };
+  // Shown on every list row besides the chosen columns.
+  listFields: ['title', 'assignedTo'],
+  async scope(viewerCtx) {
+    const match = { organization: toObjectId(viewerCtx.organization) };
+    if (viewerCtx.isOwner) return match;
+    return {
+      ...match,
+      ...(await resolveTaskVisibilityMatch({
+        organization: match.organization,
+        userId: viewerCtx.userId,
+        permissions: viewerCtx.permissions,
+        roleLevel: viewerCtx.roleLevel,
+        teamUserIds: viewerCtx.teamUserIds,
+      })),
+    };
   },
 };
 

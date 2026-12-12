@@ -185,7 +185,7 @@ const bulkAssignUsers = asyncHandler(async (req, res) => {
     projectIds.length === 0
   ) {
     res.status(400);
-    throw new Error('userIds and projectIds arrays are required');
+    throw new Error('Choose at least one person and one project.');
   }
 
   // Validate all users exist in org
@@ -301,7 +301,7 @@ const bulkRevokeAccess = asyncHandler(async (req, res) => {
     projectIds.length === 0
   ) {
     res.status(400);
-    throw new Error('userIds and projectIds arrays are required');
+    throw new Error('Choose at least one person and one project.');
   }
 
   const result = await ProjectAssignment.deleteMany({
@@ -333,7 +333,7 @@ const syncUserProjectAccess = asyncHandler(async (req, res) => {
 
   if (!Array.isArray(projectIds)) {
     res.status(400);
-    throw new Error('projectIds must be an array');
+    throw new Error('Choose the projects from the list.');
   }
 
   // Validate user exists in org

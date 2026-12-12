@@ -63,7 +63,7 @@ const createSale = asyncHandler(async (req, res) => {
   // 1. Validate input
   if (!unitId || !leadId) {
     res.status(400);
-    throw new Error('Unit ID and Lead ID are required to book a sale.');
+    throw new Error('Choose a unit and a lead to make the booking.');
   }
 
   // Use a transaction to ensure atomicity
@@ -78,7 +78,7 @@ const createSale = asyncHandler(async (req, res) => {
     }).populate('project', 'name location type status').session(session);
 
     if (!unit) {
-      throw new Error('Unit not found or not accessible.');
+      throw new Error('We could not find that unit, or you are not allowed to use it.');
     }
     if (unit.status !== 'available') {
       throw new Error(`Unit is not available. Current status: ${unit.status}`);
@@ -93,7 +93,7 @@ const createSale = asyncHandler(async (req, res) => {
     }).session(session);
 
     if (!lead) {
-      throw new Error('Lead not found or not accessible.');
+      throw new Error('We could not find that lead, or you are not allowed to use it.');
     }
 
     // 3a. 2026-05-24 lifecycle-repair (B1, B7, B15): compute the

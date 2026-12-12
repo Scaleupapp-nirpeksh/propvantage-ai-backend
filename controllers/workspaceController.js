@@ -25,6 +25,8 @@ const viewerFromReq = (req) => ({
   // Legacy role name — catalogs use it for own-records-only scoping (a Sales
   // Executive sees only the leads assigned to them, as on GET /api/leads).
   role: req.user.role || null,
+  // Role level — the tasks source uses it to work out who is on the viewer's team.
+  roleLevel: req.userRoleLevel,
   // Global project switcher (optional): narrows project-scoped modules to one
   // project. The engine intersects this with access, so it can only narrow.
   scopeProjectId: req.body?.scopeProjectId || null,

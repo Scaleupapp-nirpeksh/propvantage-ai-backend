@@ -91,7 +91,7 @@ const getTowerById = asyncHandler(async (req, res) => {
   // FIXED: Validate ObjectId format
   if (!mongoose.Types.ObjectId.isValid(id)) {
     res.status(400);
-    throw new Error('Invalid tower ID format');
+    throw new Error('We could not find that tower.');
   }
 
   const tower = await Tower.findOne({
@@ -263,7 +263,7 @@ const updateTower = asyncHandler(async (req, res) => {
   // Validate ObjectId format
   if (!mongoose.Types.ObjectId.isValid(id)) {
     res.status(400);
-    throw new Error('Invalid tower ID format');
+    throw new Error('We could not find that tower.');
   }
 
   // Remove fields that shouldn't be updated directly
@@ -330,7 +330,7 @@ const getTowerAnalytics = asyncHandler(async (req, res) => {
   // Validate ObjectId format
   if (!mongoose.Types.ObjectId.isValid(id)) {
     res.status(400);
-    throw new Error('Invalid tower ID format');
+    throw new Error('We could not find that tower.');
   }
 
   const tower = await Tower.findOne({
@@ -413,7 +413,7 @@ const bulkCreateUnits = asyncHandler(async (req, res) => {
   // Validate ObjectId format
   if (!mongoose.Types.ObjectId.isValid(id)) {
     res.status(400);
-    throw new Error('Invalid tower ID format');
+    throw new Error('We could not find that tower.');
   }
 
   const tower = await Tower.findOne({
@@ -541,7 +541,7 @@ const deleteTower = asyncHandler(async (req, res) => {
   // Validate ObjectId format
   if (!mongoose.Types.ObjectId.isValid(id)) {
     res.status(400);
-    throw new Error('Invalid tower ID format');
+    throw new Error('We could not find that tower.');
   }
 
   const tower = await Tower.findOne({

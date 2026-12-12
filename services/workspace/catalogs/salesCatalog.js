@@ -114,6 +114,8 @@ const salesCatalog = {
   label: 'Sales / Bookings',
   baseModel: 'Sale',
   projectField: 'project', // global project switcher narrows on this field
+  // Shown on every list row besides the chosen columns.
+  listFields: ['lead', 'unit'],
   fields,
   scope: (viewerCtx) => {
     const match = { organization: viewerCtx.organization };

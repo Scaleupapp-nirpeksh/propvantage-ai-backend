@@ -34,7 +34,7 @@ const protect = asyncHandler(async (req, res, next) => {
 
       if (!req.user) {
         res.status(401);
-        throw new Error('Not authorized, user not found');
+        throw new Error('We could not find your account. Please sign in again.');
       }
 
       // A deactivated account cannot keep working on a token issued earlier.
@@ -87,13 +87,13 @@ const protect = asyncHandler(async (req, res, next) => {
         req.user = undefined;
         throw new Error(DEACTIVATED_MESSAGE);
       }
-      throw new Error('Not authorized, token failed');
+      throw new Error('Your sign-in has ended. Please sign in again.');
     }
   }
 
   if (!token) {
     res.status(401);
-    throw new Error('Not authorized, no token');
+    throw new Error('Please sign in to continue.');
   }
 });
 
@@ -114,7 +114,7 @@ const authorize = (...roles) => {
     if (!req.user || !roles.includes(userRoleName)) {
       res.status(403);
       throw new Error(
-        `User role '${userRoleName}' is not authorized to access this route`
+        'Your role does not allow this. Ask your administrator if you need it.'
       );
     }
     next();
@@ -142,7 +142,7 @@ const hasPermission = (...requiredPermissions) => {
     if (missing.length > 0) {
       res.status(403);
       throw new Error(
-        `Missing required permission(s): ${missing.join(', ')}`
+        'You do not have permission to do this. Ask your administrator if you need it.'
       );
     }
 
@@ -170,7 +170,7 @@ const hasAnyPermission = (...requiredPermissions) => {
     if (!hasAny) {
       res.status(403);
       throw new Error(
-        `Requires at least one of: ${requiredPermissions.join(', ')}`
+        'You do not have permission to do this. Ask your administrator if you need it.'
       );
     }
 

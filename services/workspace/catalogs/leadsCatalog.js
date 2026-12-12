@@ -250,6 +250,15 @@ export const leadsCatalog = {
   label: 'Leads',
   baseModel: 'Lead',
   projectField: 'project', // global project switcher narrows on this field
+  // Shown on every list row besides the chosen columns: the lead's name, how
+  // to reach them, and what the Today page reads. Nothing private (no KYC).
+  listFields: [
+    'firstName', 'lastName', 'phone', 'doNotCall', 'priority',
+    'requirements.unitType', 'budget.min', 'budget.max',
+    'engagementMetrics.totalInteractions',
+    'engagementMetrics.lastInteractionDate',
+    'engagementMetrics.lastInteractionType',
+  ],
   fields,
   scope: (viewerCtx) => {
     const match = { organization: toObjectId(viewerCtx.organization) };
