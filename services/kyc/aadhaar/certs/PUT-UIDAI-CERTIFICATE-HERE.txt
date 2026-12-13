@@ -1,0 +1,18 @@
+Put UIDAI's public certificate file(s) for Aadhaar Secure QR codes and
+offline e-KYC files in this folder (.cer, .crt or .pem).
+
+Until at least one certificate is here, the Aadhaar check answers
+"Aadhaar checking is not switched on yet" and stores nothing.
+
+Where to get it: uidai.gov.in -> Ecosystem / Developer section ->
+Data and downloads -> "UIDAI certificate details" -> the tables for
+"Offline e-KYC" and "Secure QR code". Download the current production
+certificate (and, ideally, the previous ones too: older Aadhaar letters stay
+signed with the key of their day).
+
+Before relying on it: compare the certificate's SHA-256 fingerprint with the
+one UIDAI publishes, for example:
+  openssl x509 -inform DER -in uidai_offline_publickey_XXXX.cer -noout -fingerprint -sha256 -dates
+
+The server reads this folder once at start-up (restart after adding a file).
+Another folder can be used by setting KYC_UIDAI_CERT_DIR.
