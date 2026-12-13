@@ -149,6 +149,12 @@ describe('who counts as opening the link', () => {
     expect(links.linkState(makeLink()).ok).toBe(true);
   });
 
+  test('share-link addresses are never repeated on timelines', () => {
+    const text = `Cost sheet: ${links.shareUrl(goodToken)}\nThanks`;
+    expect(links.hideShareLinks(text)).toBe('Cost sheet: [document link]\nThanks');
+    expect(links.hideShareLinks('https://maps.google.com/x')).toBe('https://maps.google.com/x');
+  });
+
   test('timeline wording', () => {
     expect(links.openedSummary('cost_sheet', 1)).toBe('Opened the cost sheet link once');
     expect(links.openedSummary('cost_sheet', 2)).toBe('Opened the cost sheet link, 2 times');

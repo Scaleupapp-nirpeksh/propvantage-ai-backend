@@ -52,6 +52,14 @@ export const linkState = (link, now = new Date()) => {
 
 export const documentLabel = (kind) => DOCUMENT_LABELS[kind] || 'Document';
 
+/**
+ * Timelines and activity lists are read by people who may not have the
+ * document's own permission, so a share-link address is never repeated there.
+ * The links list (which checks the document permission) is where to copy it.
+ */
+export const hideShareLinks = (text) =>
+  String(text || '').replace(/https?:\/\/[^\s]*\/api\/public\/doc\/[A-Za-z0-9_-]{43}/g, '[document link]');
+
 /** "Opened the cost sheet link once" / "Opened the cost sheet link, 2 times". */
 export const openedSummary = (kind, count) => {
   const what = documentLabel(kind).toLowerCase();

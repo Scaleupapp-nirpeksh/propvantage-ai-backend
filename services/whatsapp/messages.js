@@ -25,7 +25,7 @@ import {
   DOCUMENT_PERMISSION,
   brochureChoices,
 } from './context.js';
-import { getOrCreateLink, linkView, openedSummary } from './shareLinks.js';
+import { getOrCreateLink, linkView, openedSummary, hideShareLinks } from './shareLinks.js';
 import {
   fillTemplate,
   buildWaUrl,
@@ -190,7 +190,7 @@ export const timelineContent = ({ ctx, name, title, language, method, text }) =>
     : `${preparedSummary(name)} — ${title}`;
   const notes = [language === 'hi' ? 'Hindi' : null, method === 'pdf' ? 'PDF shared' : null].filter(Boolean);
   const first = notes.length ? `${head} (${notes.join(', ')})` : head;
-  return ctx.includeTextOnTimeline && text ? `${first}\n\n${text}`.slice(0, 3000) : first;
+  return ctx.includeTextOnTimeline && text ? `${first}\n\n${hideShareLinks(text)}`.slice(0, 3000) : first;
 };
 
 export const logPrepared = async (req, body = {}) => {
@@ -324,7 +324,7 @@ export const getActivity = async (req, type, id) => {
       method: l.method,
       bulk: !!l.bulk,
       recipientName: l.recipientName,
-      text: mayRead ? l.text : null,
+      text: mayRead ? hideShareLinks(l.text) : null,
     };
   });
 
