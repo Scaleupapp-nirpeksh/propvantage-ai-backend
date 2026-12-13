@@ -192,7 +192,7 @@ export const getEventFile = asyncHandler(async (req, res) => {
   const { reminderMinutes } = effectivePrefs(viewerFromRequest(req), doc || {});
   const body = buildCalendar({
     name: 'PropVantage',
-    events: [itemEvent(item, reminderMinutes || 30)],
+    events: [itemEvent(item, reminderMinutes)],
     refreshMinutes: 0,
   });
   const safe = item.kind.replace(/[^a-z]/gi, '').toLowerCase() || 'item';
