@@ -117,16 +117,17 @@ const seed = async () => {
   });
 };
 
+// The in-memory database can be slow to start on a busy machine: give it room.
 beforeAll(async () => {
   mongod = await MongoMemoryServer.create();
   await mongoose.connect(mongod.getUri());
   await Promise.all([TallySentItem.init(), TallySettings.init()]);
-});
+}, 180000);
 
 afterAll(async () => {
   await mongoose.disconnect();
-  await mongod.stop();
-});
+  await mongod?.stop();
+}, 60000);
 
 beforeEach(async () => {
   await Promise.all(mongoose.connection.modelNames().map((name) => mongoose.model(name).collection.deleteMany({})));
