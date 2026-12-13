@@ -168,6 +168,8 @@ const DEFAULT_ROLES = [
       'channel_partners:edit_booking_attribution', 'channel_partners:manage_commissions',
       // Reports (Leadership Report Builder)
       'reports:view', 'reports:manage', 'reports:approve',
+      // WhatsApp message texts
+      'messages:manage_templates',
     ],
   },
   {
@@ -211,6 +213,8 @@ const DEFAULT_ROLES = [
       'reports:view', 'reports:manage', 'reports:approve',
       // Portfolio
       'portfolio:manage',
+      // WhatsApp message texts
+      'messages:manage_templates',
     ],
   },
   {

@@ -289,6 +289,12 @@ export const PERMISSIONS = {
   SUPPORT: {
     CONFIGURE: 'support:configure', // helpdesk set-up: test ingestion (supportController.ingestTest)
   },
+  // ─── MESSAGES (WhatsApp click-to-chat texts) ─────────
+  // Sending follows the record's own view permission; only editing the
+  // company's message texts and share-link settings needs this.
+  MESSAGES: {
+    MANAGE_TEMPLATES: 'messages:manage_templates',
+  },
 };
 
 export const ALL_PERMISSIONS = Object.values(PERMISSIONS).flatMap((group) =>
