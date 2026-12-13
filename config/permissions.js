@@ -285,6 +285,10 @@ export const PERMISSIONS = {
   INTEGRATIONS: {
     MANAGE: 'integrations:manage',
   },
+  // ─── TALLY (files in and out; no live connection) ─────
+  TALLY: {
+    USE: 'accounting:tally', // make Tally files, compare with Tally, set Tally names
+  },
   // ─── SUPPORT (email-to-ticket helpdesk) ──────────────
   SUPPORT: {
     CONFIGURE: 'support:configure', // helpdesk set-up: test ingestion (supportController.ingestTest)

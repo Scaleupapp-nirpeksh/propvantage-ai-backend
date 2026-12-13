@@ -285,6 +285,8 @@ const DEFAULT_ROLES = [
       'reports:view', 'reports:manage', 'reports:approve',
       // Calendar — own private calendar link
       'calendar:feed',
+      // Tally files (make, compare, set Tally names)
+      'accounting:tally',
     ],
   },
   {
@@ -391,6 +393,8 @@ const DEFAULT_ROLES = [
       'competitive_analysis:view',
       // Calendar — own private calendar link
       'calendar:feed',
+      // Tally files (make, compare, set Tally names)
+      'accounting:tally',
     ],
   },
   {
