@@ -424,7 +424,7 @@ const getLeads = asyncHandler(async (req, res) => {
     .sort(sort)
     .limit(limit * 1)
     .skip((page - 1) * limit)
-    .select('firstName lastName phone email score scoreGrade priority confidence qualificationStatus status source createdAt lastScoreUpdate assignedTo project engagementMetrics followUpSchedule channelPartnerAttribution');
+    .select('firstName lastName phone email score scoreGrade priority confidence qualificationStatus status source createdAt lastScoreUpdate assignedTo project engagementMetrics followUpSchedule channelPartnerAttribution sourceDetail attribution.source attribution.campaign');
 
   const total = await Lead.countDocuments(query);
 

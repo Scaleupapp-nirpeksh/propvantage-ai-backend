@@ -289,6 +289,11 @@ export const PERMISSIONS = {
   SUPPORT: {
     CONFIGURE: 'support:configure', // helpdesk set-up: test ingestion (supportController.ingestTest)
   },
+  // ─── LEAD SOURCES (website form, Google Ads, Meta via lead tools, portals) ──
+  LEAD_SOURCES: {
+    VIEW: 'lead_sources:view',     // see the sources, their addresses and what arrived
+    MANAGE: 'lead_sources:manage', // set up, switch on/off, new addresses, lead files, tell the ads
+  },
 };
 
 export const ALL_PERMISSIONS = Object.values(PERMISSIONS).flatMap((group) =>

@@ -90,6 +90,10 @@ import peopleRoutes from './routes/peopleRoutes.js';
 import { registerScheduledInsightJobs } from './jobs/generateScheduledInsights.js';
 import taskAutoGenerationService from './services/taskAutoGenerationService.js';
 import accountingRoutes from './routes/accountingRoutes.js';
+// Lead sources: website form, Google Ads, Meta via lead tools, portals
+import leadCaptureRoutes from './routes/leadCaptureRoutes.js';
+import leadCapturePublicRoutes from './routes/leadCapturePublicRoutes.js';
+import { registerLeadCaptureJobs } from './jobs/leadCaptureJobs.js';
 import { startAccountingScheduler } from './services/accounting/accountingSyncService.js';
 import { registerScheduledReportJobs } from './jobs/generateScheduledReports.js';
 import { registerNightlyPerformanceSnapshotJob } from './jobs/nightlyPerformanceSnapshot.js';
@@ -114,6 +118,11 @@ app.set('trust proxy', 1);
 
 // 1. Security headers (X-Frame-Options, X-Content-Type-Options, HSTS, etc.)
 app.use(helmet());
+
+// 1b. Lead sources' public addresses. A company's own website form posts here
+//     from the company's website, so this is mounted before the CORS rule below;
+//     the router answers any site without credentials and parses its own body.
+app.use('/api/public/lead-sources', leadCapturePublicRoutes);
 
 // 2. CORS — restrict to allowed origins only
 const allowedOrigins = process.env.CLIENT_URL
@@ -221,6 +230,7 @@ app.use('/api/imports', importRoutes);
 // Accounting connector (NetSuite first). Auth is applied inside the router;
 // the built-in practice NetSuite under it verifies its own signed tokens.
 app.use('/api/accounting', accountingRoutes);
+app.use('/api/lead-capture', leadCaptureRoutes);
 // People & Performance — protect is applied inside peopleRoutes (router.use(protect))
 app.use('/api/people', peopleRoutes);
 app.use('/api/home', homeRoutes);
@@ -571,5 +581,10 @@ httpServer.listen(PORT, () => {
     registerReflectionDueReminderJob();
   } catch (err) {
     console.error('[people] Failed to register reflection due reminder job:', err.message);
+  }
+  try {
+    registerLeadCaptureJobs();
+  } catch (err) {
+    console.error('[leadcapture] Failed to register the Meta conversion sender:', err.message);
   }
 });

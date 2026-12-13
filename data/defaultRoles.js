@@ -106,6 +106,8 @@ const DEFAULT_ROLES = [
       'channel_partners:edit_booking_attribution', 'channel_partners:manage_commissions',
       // Portfolio
       'portfolio:manage',
+      // Lead sources (website form, ads, portals)
+      'lead_sources:view', 'lead_sources:manage',
     ],
   },
   {
@@ -168,6 +170,8 @@ const DEFAULT_ROLES = [
       'channel_partners:edit_booking_attribution', 'channel_partners:manage_commissions',
       // Reports (Leadership Report Builder)
       'reports:view', 'reports:manage', 'reports:approve',
+      // Lead sources (website form, ads, portals)
+      'lead_sources:view', 'lead_sources:manage',
     ],
   },
   {
@@ -211,6 +215,8 @@ const DEFAULT_ROLES = [
       'reports:view', 'reports:manage', 'reports:approve',
       // Portfolio
       'portfolio:manage',
+      // Lead sources (website form, ads, portals)
+      'lead_sources:view', 'lead_sources:manage',
     ],
   },
   {
@@ -315,6 +321,8 @@ const DEFAULT_ROLES = [
       'competitive_analysis:view', 'competitive_analysis:manage_data',
       // Channel Partners — view + attribute (can tag a lead's CP, not manage registry)
       'channel_partners:view', 'channel_partners:attribute',
+      // Lead sources — see what arrived and make leads from what needs a person
+      'lead_sources:view',
     ],
   },
   {

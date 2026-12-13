@@ -24,6 +24,7 @@ export function normalize(req) {
   if (!b.to || !b.from) return null;
   return {
     to: b.to,
+    recipients: Array.isArray(b.recipients) ? b.recipients : undefined,
     from: b.from,
     fromName: b.fromName,
     subject: b.subject,
