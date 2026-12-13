@@ -298,6 +298,12 @@ export const PERMISSIONS = {
     CHECK: 'kyc:check',                     // run PAN / Aadhaar / GST checks on buyers and channel partner firms
     MANAGE_PROVIDER: 'kyc:manage_provider', // connect the company's own Surepass / Signzy / Karza account
   },
+  // ─── MESSAGES (WhatsApp click-to-chat texts) ─────────
+  // Sending follows the record's own view permission; only editing the
+  // company's message texts and share-link settings needs this.
+  MESSAGES: {
+    MANAGE_TEMPLATES: 'messages:manage_templates',
+  },
 };
 
 export const ALL_PERMISSIONS = Object.values(PERMISSIONS).flatMap((group) =>

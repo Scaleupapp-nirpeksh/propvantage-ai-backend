@@ -59,6 +59,8 @@ import voiceRoutes from './routes/voiceRoutes.js';
 import importRoutes from './routes/importRoutes.js';
 import salesIntelligenceRoutes from './routes/salesIntelligenceRoutes.js';
 import { ensureIndexes } from './utils/ensureIndexes.js';
+import whatsappRoutes from './routes/whatsappRoutes.js';
+import publicDocRoutes from './routes/publicDocRoutes.js';
 import homeRoutes from './routes/homeRoutes.js';
 import mobileRoutes from './routes/mobileRoutes.js';
 import chatRoutes from './routes/chatRoutes.js';
@@ -234,6 +236,10 @@ app.use('/api/home', homeRoutes);
 app.use('/api/mobile', mobileRoutes);
 app.use('/api/public/reports', publicReportRoutes);
 app.use('/api/public/tickets', publicTicketRoutes);
+// WhatsApp click-to-chat: message texts, share links, reminders (sign-in inside),
+// and the public page behind each document share link (random address, no sign-in).
+app.use('/api/whatsapp', whatsappRoutes);
+app.use('/api/public/doc', publicDocRoutes);
 app.use('/api/chat', chatRoutes);
 app.use('/api/project-access', projectAccessRoutes);
 app.use('/api/approvals', approvalRoutes);

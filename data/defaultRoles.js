@@ -175,6 +175,8 @@ const DEFAULT_ROLES = [
       'reports:view', 'reports:manage', 'reports:approve',
       // Calendar — own private calendar link
       'calendar:feed',
+      // WhatsApp message texts
+      'messages:manage_templates',
     ],
   },
   {
@@ -220,6 +222,8 @@ const DEFAULT_ROLES = [
       'portfolio:manage',
       // Calendar — own private calendar link
       'calendar:feed',
+      // WhatsApp message texts
+      'messages:manage_templates',
     ],
   },
   {
