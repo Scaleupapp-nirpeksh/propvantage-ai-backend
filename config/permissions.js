@@ -69,6 +69,9 @@ export const PERMISSIONS = {
     VERIFY: 'payments:verify',
     WAIVE: 'payments:waive',
     REPORTS: 'payments:reports',
+    // Upload a bank statement and review which buyer each deposit is from.
+    // Recording one still needs RECORD as well.
+    BANK_STATEMENT: 'payments:bank_statement',
   },
 
   // ─── PROJECT PAYMENTS ─────────────────────────────────
