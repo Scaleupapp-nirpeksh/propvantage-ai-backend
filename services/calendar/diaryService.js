@@ -39,7 +39,7 @@ import {
 
 /** Where the website lives, for "open it" links. */
 export const appBaseUrl = () =>
-  (process.env.FRONTEND_URL || process.env.CLIENT_URL?.split(',')[0] || 'https://app.prop-vantage.com')
+  (process.env.FRONTEND_URL || process.env.CLIENT_URL?.split(',')[0] || 'https://www.prop-vantage.com')
     .trim()
     .replace(/\/+$/, '');
 
