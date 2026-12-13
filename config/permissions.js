@@ -289,6 +289,11 @@ export const PERMISSIONS = {
   SUPPORT: {
     CONFIGURE: 'support:configure', // helpdesk set-up: test ingestion (supportController.ingestTest)
   },
+  // ─── IDENTITY CHECKS (PAN, Aadhaar, GST) ─────────────
+  KYC: {
+    CHECK: 'kyc:check',                     // run PAN / Aadhaar / GST checks on buyers and channel partner firms
+    MANAGE_PROVIDER: 'kyc:manage_provider', // connect the company's own Surepass / Signzy / Karza account
+  },
 };
 
 export const ALL_PERMISSIONS = Object.values(PERMISSIONS).flatMap((group) =>
@@ -336,6 +341,10 @@ export const CP_PERMISSIONS = {
   COMMISSION_INVOICES: {
     VIEW:   'cp_commission_invoices:view',
     MANAGE: 'cp_commission_invoices:manage',
+  },
+  // Check the firm's own PAN and GST number (CP Owner by default).
+  KYC: {
+    CHECK: 'cp_kyc:check',
   },
 };
 

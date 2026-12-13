@@ -19,7 +19,8 @@ const DEFAULT_ROLES = [
     slug: 'business-head',
     description: 'Top-level management with near-complete access.',
     level: 1,
-    permissions: ALL_PERMISSIONS.filter((p) => p !== 'roles:delete'),
+    // Connecting the paid identity-check service stays with the owner.
+    permissions: ALL_PERMISSIONS.filter((p) => p !== 'roles:delete' && p !== 'kyc:manage_provider'),
   },
   {
     name: 'Project Director',
@@ -162,6 +163,8 @@ const DEFAULT_ROLES = [
       // Competitive Analysis — view, manage data, research, recommendations
       'competitive_analysis:view', 'competitive_analysis:manage_data',
       'competitive_analysis:ai_research', 'competitive_analysis:ai_recommendations',
+      // Identity checks (PAN, Aadhaar, GST)
+      'kyc:check',
       // Channel Partners — full (sales leadership manages CPs and commissions)
       'channel_partners:view', 'channel_partners:create', 'channel_partners:update',
       'channel_partners:manage_commission_rules', 'channel_partners:attribute',
@@ -257,6 +260,8 @@ const DEFAULT_ROLES = [
       'project_access:view', 'project_access:manage',
       // Approvals — view, approve, reject
       'approvals:view', 'approvals:view_all', 'approvals:approve', 'approvals:reject',
+      // Identity checks (PAN, Aadhaar, GST)
+      'kyc:check',
       // Competitive Analysis — view, research, recommendations (no manage_data)
       'competitive_analysis:view', 'competitive_analysis:ai_research',
       'competitive_analysis:ai_recommendations',
@@ -315,6 +320,8 @@ const DEFAULT_ROLES = [
       'competitive_analysis:view', 'competitive_analysis:manage_data',
       // Channel Partners — view + attribute (can tag a lead's CP, not manage registry)
       'channel_partners:view', 'channel_partners:attribute',
+      // Identity checks (PAN, Aadhaar, GST)
+      'kyc:check',
     ],
   },
   {
@@ -356,6 +363,8 @@ const DEFAULT_ROLES = [
       'project_access:view',
       // Approvals — view, approve, reject
       'approvals:view', 'approvals:approve', 'approvals:reject',
+      // Identity checks (PAN, Aadhaar, GST)
+      'kyc:check',
       // Competitive Analysis — view only
       'competitive_analysis:view',
     ],
