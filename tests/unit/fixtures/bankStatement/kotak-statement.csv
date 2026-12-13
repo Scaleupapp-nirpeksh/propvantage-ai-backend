@@ -1,0 +1,8 @@
+"Kotak Mahindra Bank Ltd"
+"Account No.","XXXXXXXX3345"
+"Period","01-12-2026 to 31-12-2026"
+"Sl. No.","Date","Description","Chq / Ref number","Amount","Dr / Cr","Balance","Dr / Cr"
+"1","01-12-2026","NEFT ICICN52026120155555 ROHAN SHAH","ICICN52026120155555","5,00,000.00","CR","15,00,000.00","CR"
+"2","02-12-2026","Cheque paid to ABC Cement","000101","75,000.00","DR","14,25,000.00","CR"
+"3","04-12-2026","IMPS 634511112222 PRIYA NAIR","634511112222","7,50,000.00","CR","21,75,000.00","CR"
+"","","Opening Balance","","","","10,00,000.00","CR"

@@ -33,6 +33,7 @@ import aiConversationRoutes from './routes/aiConversationRoutes.js'; // NEW: AI 
 import fileRoutes from './routes/fileRoutes.js';
 import analyticsRoutes from './routes/analyticsRoutes.js';
 import paymentRoutes from './routes/paymentRoutes.js';
+import bankStatementRoutes from './routes/bankStatementRoutes.js'; // Match a bank statement
 import projectPaymentRoutes from './routes/projectPaymentRoutes.js';
 // DEPRECATED — Channel Partner module supersedes the legacy commission system
 // import commissionRoutes from './routes/commissionRoutes.js';
@@ -210,6 +211,7 @@ app.use('/api/analytics', analyticsRoutes);
 // paths (cp-scorecard / commission-payouts / lead-quality) live alongside
 // the existing four endpoints without collision.
 app.use('/api/analytics', devAnalyticsRoutes);
+app.use('/api/payments/bank-statements', bankStatementRoutes); // before /api/payments so its routes are found first
 app.use('/api/payments', paymentRoutes);
 // DEPRECATED — legacy commission API removed; see /api/channel-partners
 // app.use('/api/commissions', commissionRoutes);
