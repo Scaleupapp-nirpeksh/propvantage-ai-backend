@@ -89,6 +89,12 @@ const auditLogSchema = new mongoose.Schema(
         'ACCOUNTING_MAPPING_SAVED',
         'ACCOUNTING_SETTINGS_SAVED',
         'ACCOUNTING_SYNC_STARTED',
+        // Tally (files)
+        'TALLY_SETTINGS_SAVED',
+        'TALLY_FILE_MADE',
+        'TALLY_FILE_DOWNLOADED',
+        'TALLY_FILE_TAKEN_BACK',
+        'TALLY_COMPARED',
       ],
       index: true,
     },

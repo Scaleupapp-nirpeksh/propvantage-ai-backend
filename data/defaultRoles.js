@@ -262,6 +262,8 @@ const DEFAULT_ROLES = [
       'competitive_analysis:ai_recommendations',
       // Reports (Leadership Report Builder)
       'reports:view', 'reports:manage', 'reports:approve',
+      // Tally files (make, compare, set Tally names)
+      'accounting:tally',
     ],
   },
   {
@@ -358,6 +360,8 @@ const DEFAULT_ROLES = [
       'approvals:view', 'approvals:approve', 'approvals:reject',
       // Competitive Analysis — view only
       'competitive_analysis:view',
+      // Tally files (make, compare, set Tally names)
+      'accounting:tally',
     ],
   },
   {
