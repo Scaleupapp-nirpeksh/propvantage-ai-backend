@@ -60,6 +60,7 @@ import importRoutes from './routes/importRoutes.js';
 import salesIntelligenceRoutes from './routes/salesIntelligenceRoutes.js';
 import { ensureIndexes } from './utils/ensureIndexes.js';
 import homeRoutes from './routes/homeRoutes.js';
+import mobileRoutes from './routes/mobileRoutes.js';
 import chatRoutes from './routes/chatRoutes.js';
 import projectAccessRoutes from './routes/projectAccessRoutes.js';
 import approvalRoutes from './routes/approvalRoutes.js';
@@ -223,6 +224,8 @@ app.use('/api/accounting', accountingRoutes);
 // People & Performance — protect is applied inside peopleRoutes (router.use(protect))
 app.use('/api/people', peopleRoutes);
 app.use('/api/home', homeRoutes);
+// Phone apps — protect is applied inside mobileRoutes (router.use(protect))
+app.use('/api/mobile', mobileRoutes);
 app.use('/api/public/reports', publicReportRoutes);
 app.use('/api/public/tickets', publicTicketRoutes);
 app.use('/api/chat', chatRoutes);

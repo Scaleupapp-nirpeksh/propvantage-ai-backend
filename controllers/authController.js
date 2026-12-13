@@ -17,6 +17,7 @@ import { logAuditEvent } from '../utils/auditLogger.js';
 import { CP_CATEGORIES } from '../config/permissions.js';
 import { claimExternalDeveloper } from '../services/externalDeveloperService.js';
 import { isDeactivatedUser, DEACTIVATED_MESSAGE } from '../utils/accountStatus.js';
+import { authUserView, mobileTokenFields } from '../utils/mobileAuth.js';
 
 const REFRESH_TOKEN_EXPIRY_DAYS = 7;
 
@@ -322,12 +323,13 @@ const loginUser = asyncHandler(async (req, res) => {
 
   // Issue refresh token
   const refreshTokenValue = generateRefreshTokenValue();
+  const refreshTokenExpiresAt = new Date(Date.now() + REFRESH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000);
   await RefreshToken.create({
     token: refreshTokenValue,
     user: user._id,
     organization: user.organization,
     family: crypto.randomUUID(),
-    expiresAt: new Date(Date.now() + REFRESH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000),
+    expiresAt: refreshTokenExpiresAt,
     userAgent: req.get('User-Agent'),
     ipAddress: req.ip,
   });
@@ -350,24 +352,13 @@ const loginUser = asyncHandler(async (req, res) => {
     req,
   });
 
+  // The website gets exactly this. A phone app (header X-Client-Platform:
+  // ios | android) also gets the refresh token itself, because it has no
+  // cookie to keep it in — see utils/mobileAuth.js.
   res.json({
-    _id: user._id,
-    firstName: user.firstName,
-    lastName: user.lastName,
-    email: user.email,
-    role: user.roleRef?.name || user.role,
-    roleRef: user.roleRef
-      ? {
-          _id: user.roleRef._id,
-          name: user.roleRef.name,
-          slug: user.roleRef.slug,
-          level: user.roleRef.level,
-          permissions: user.roleRef.permissions,
-          isOwnerRole: user.roleRef.isOwnerRole,
-        }
-      : null,
-    organization: { _id: org._id, name: org.name, type: org.type },
+    ...authUserView(user, org),
     token,
+    ...mobileTokenFields(req, refreshTokenValue, refreshTokenExpiresAt),
   });
 });
 

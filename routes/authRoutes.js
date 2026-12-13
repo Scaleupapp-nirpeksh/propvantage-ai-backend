@@ -4,7 +4,13 @@
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import { registerUser, loginUser } from '../controllers/authController.js';
-import { refreshTokenHandler, logoutUser, logoutAllDevices } from '../controllers/tokenController.js';
+import {
+  refreshTokenHandler,
+  logoutUser,
+  logoutAllDevices,
+  mobileRefreshHandler,
+  mobileLogoutHandler,
+} from '../controllers/tokenController.js';
 import { forgotPassword, resetPassword, changePassword } from '../controllers/passwordResetController.js';
 import {
   registerSchema,
@@ -106,6 +112,22 @@ router.post('/refresh', refreshLimiter, verifyCsrfOrigin, refreshTokenHandler);
 // @desc    Revoke refresh token and clear cookie
 // @access  Public (cookie-based)
 router.post('/logout', verifyCsrfOrigin, logoutUser);
+
+// ─── Phone apps ───────────────────────────────────────────────────────────────
+// These two take the refresh token in the request body and use no cookie, so
+// verifyCsrfOrigin is deliberately NOT applied: the Origin check exists to stop
+// a browser being tricked into sending a cookie, and there is no cookie here.
+// A native app sends no Origin header at all.
+
+// @route   POST /api/auth/mobile/refresh
+// @desc    Get a new access token + refresh token (body: { refreshToken })
+// @access  Public (header X-Client-Platform: ios | android)
+router.post('/mobile/refresh', refreshLimiter, mobileRefreshHandler);
+
+// @route   POST /api/auth/mobile/logout
+// @desc    Revoke the refresh token sent in the body. Always 200.
+// @access  Public
+router.post('/mobile/logout', mobileLogoutHandler);
 
 // @route   POST /api/auth/logout-all
 // @desc    Revoke all refresh tokens for the authenticated user
