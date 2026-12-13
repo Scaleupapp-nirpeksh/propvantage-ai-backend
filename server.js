@@ -90,6 +90,7 @@ import peopleRoutes from './routes/peopleRoutes.js';
 import { registerScheduledInsightJobs } from './jobs/generateScheduledInsights.js';
 import taskAutoGenerationService from './services/taskAutoGenerationService.js';
 import accountingRoutes from './routes/accountingRoutes.js';
+import calendarRoutes from './routes/calendarRoutes.js';
 import { startAccountingScheduler } from './services/accounting/accountingSyncService.js';
 import { registerScheduledReportJobs } from './jobs/generateScheduledReports.js';
 import { registerNightlyPerformanceSnapshotJob } from './jobs/nightlyPerformanceSnapshot.js';
@@ -221,6 +222,9 @@ app.use('/api/imports', importRoutes);
 // Accounting connector (NetSuite first). Auth is applied inside the router;
 // the built-in practice NetSuite under it verifies its own signed tokens.
 app.use('/api/accounting', accountingRoutes);
+// My diary in my own calendar. The private calendar link (/feed/:file) needs no
+// sign-in; the rest of the router signs in and checks permissions itself.
+app.use('/api/calendar', calendarRoutes);
 // People & Performance — protect is applied inside peopleRoutes (router.use(protect))
 app.use('/api/people', peopleRoutes);
 app.use('/api/home', homeRoutes);

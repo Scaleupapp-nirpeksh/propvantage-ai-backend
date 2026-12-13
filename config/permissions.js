@@ -289,6 +289,10 @@ export const PERMISSIONS = {
   SUPPORT: {
     CONFIGURE: 'support:configure', // helpdesk set-up: test ingestion (supportController.ingestTest)
   },
+  // ─── CALENDAR (my diary in my own calendar) ──────────
+  CALENDAR: {
+    FEED: 'calendar:feed', // own private calendar link (routes/calendarRoutes.js)
+  },
 };
 
 export const ALL_PERMISSIONS = Object.values(PERMISSIONS).flatMap((group) =>

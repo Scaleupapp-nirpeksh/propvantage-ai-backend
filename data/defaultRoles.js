@@ -106,6 +106,8 @@ const DEFAULT_ROLES = [
       'channel_partners:edit_booking_attribution', 'channel_partners:manage_commissions',
       // Portfolio
       'portfolio:manage',
+      // Calendar — own private calendar link
+      'calendar:feed',
     ],
   },
   {
@@ -168,6 +170,8 @@ const DEFAULT_ROLES = [
       'channel_partners:edit_booking_attribution', 'channel_partners:manage_commissions',
       // Reports (Leadership Report Builder)
       'reports:view', 'reports:manage', 'reports:approve',
+      // Calendar — own private calendar link
+      'calendar:feed',
     ],
   },
   {
@@ -211,6 +215,8 @@ const DEFAULT_ROLES = [
       'reports:view', 'reports:manage', 'reports:approve',
       // Portfolio
       'portfolio:manage',
+      // Calendar — own private calendar link
+      'calendar:feed',
     ],
   },
   {
@@ -262,6 +268,8 @@ const DEFAULT_ROLES = [
       'competitive_analysis:ai_recommendations',
       // Reports (Leadership Report Builder)
       'reports:view', 'reports:manage', 'reports:approve',
+      // Calendar — own private calendar link
+      'calendar:feed',
     ],
   },
   {
@@ -315,6 +323,8 @@ const DEFAULT_ROLES = [
       'competitive_analysis:view', 'competitive_analysis:manage_data',
       // Channel Partners — view + attribute (can tag a lead's CP, not manage registry)
       'channel_partners:view', 'channel_partners:attribute',
+      // Calendar — own private calendar link
+      'calendar:feed',
     ],
   },
   {
@@ -358,6 +368,8 @@ const DEFAULT_ROLES = [
       'approvals:view', 'approvals:approve', 'approvals:reject',
       // Competitive Analysis — view only
       'competitive_analysis:view',
+      // Calendar — own private calendar link
+      'calendar:feed',
     ],
   },
   {
@@ -398,6 +410,8 @@ const DEFAULT_ROLES = [
       'approvals:view',
       // Channel Partners — view + attribute (can tag a lead's CP, not manage registry)
       'channel_partners:view', 'channel_partners:attribute',
+      // Calendar — own private calendar link
+      'calendar:feed',
     ],
   },
 ];
