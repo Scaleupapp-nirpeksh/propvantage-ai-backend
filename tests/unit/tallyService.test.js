@@ -41,6 +41,9 @@ const { default: tallyRoutes } = await import('../../routes/tallyRoutes.js');
 const { errorHandler } = await import('../../middleware/errorMiddleware.js');
 
 jest.setTimeout(120000);
+// The shared unit config allows 10 s per test; on a busy machine the database
+// steps here can take longer, so every test in this file gets a minute.
+const it = (name, fn) => globalThis.it(name, fn, 60000);
 
 let mongod;
 const oid = () => new mongoose.Types.ObjectId();
