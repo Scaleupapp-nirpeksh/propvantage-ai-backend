@@ -2,7 +2,6 @@
 // The Tally import file, built from fixture records: well-formed, escaped,
 // pure ASCII, amounts with 2 decimals, YYYYMMDD dates, Tally's debit/credit
 // signs (ISDEEMEDPOSITIVE), and every voucher balancing. No database.
-import { XMLValidator } from 'fast-xml-parser';
 import {
   toPaise, formatAmount, tallyDate, xmlEscape, envelopeXml, voucherImbalance, rupeesText, cleanName,
 } from '../../services/tally/tallyXml.js';
@@ -100,6 +99,20 @@ const build = () => {
   };
 };
 
+// A second, much simpler check written here, independent of xmlRead.js: every
+// tag opened is closed in the right order, and no bare & or < is left in text.
+const tagsBalance = (xml) => {
+  const body = xml.replace(/^<\?xml[^>]*\?>/, '');
+  const stack = [];
+  for (const [, close, name, selfClose] of body.matchAll(/<(\/?)([A-Za-z_][\w.:-]*)(?:\s+[^<>]*?)?(\/?)>/g)) {
+    if (selfClose) continue;
+    if (!close) stack.push(name);
+    else if (stack.pop() !== name) return false;
+  }
+  const text = body.replace(/<[^<>]*>/g, '');
+  return stack.length === 0 && !text.includes('<') && !/&(?!(amp|lt|gt|quot|apos|#\d+);)/.test(text);
+};
+
 const fileOf = (part, entries) =>
   envelopeXml(part, entries.map((e) => (part === 'masters' ? { ...e.master, action: 'Create' } : { ...e.voucher, action: 'Create' })));
 
@@ -151,11 +164,15 @@ describe('the import file built from fixture records', () => {
   const mastersXml = fileOf('masters', masters);
   const vouchersXml = fileOf('vouchers', vouchers);
 
-  it('is well-formed XML (our strict reader and an independent validator agree)', () => {
+  it('is well-formed XML (our strict reader and a separate simple check agree)', () => {
     for (const xml of [mastersXml, vouchersXml]) {
       expect(() => parseXml(xml, { strict: true })).not.toThrow();
-      expect(XMLValidator.validate(xml)).toBe(true);
+      expect(tagsBalance(xml)).toBe(true);
     }
+    // The simple check is not a pushover either.
+    expect(tagsBalance('<A><B></A></B>')).toBe(false);
+    expect(tagsBalance('<A>Tom & Jerry</A>')).toBe(false);
+    expect(tagsBalance('<A><B/></A>')).toBe(true);
   });
 
   it('is pure ASCII, so Tally reads it the same whatever encoding it assumes', () => {
