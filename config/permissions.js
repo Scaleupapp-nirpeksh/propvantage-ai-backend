@@ -316,6 +316,11 @@ export const PERMISSIONS = {
     VIEW: 'lead_sources:view',     // see the sources, their addresses and what arrived
     MANAGE: 'lead_sources:manage', // set up, switch on/off, new addresses, lead files, tell the ads
   },
+  // ─── SIGN DOCUMENTS (e-sign) ─────────────────────────
+  ESIGN: {
+    SEND: 'esign:send',                       // send documents for signing, see status, remind, cancel, download
+    MANAGE_PROVIDER: 'esign:manage_provider', // connect the company's own Leegality / Digio account
+  },
 };
 
 export const ALL_PERMISSIONS = Object.values(PERMISSIONS).flatMap((group) =>
@@ -367,6 +372,11 @@ export const CP_PERMISSIONS = {
   // Check the firm's own PAN and GST number (CP Owner by default).
   KYC: {
     CHECK: 'cp_kyc:check',
+  },
+  // Sign documents — a channel partner firm sends its own documents (e.g. a
+  // brokerage invoice for acceptance). CP Owner holds it via ALL_CP_PERMISSIONS.
+  ESIGN: {
+    SEND: 'esign:send',
   },
 };
 

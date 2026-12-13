@@ -20,7 +20,9 @@ const DEFAULT_ROLES = [
     description: 'Top-level management with near-complete access.',
     level: 1,
     // Connecting the paid identity-check service stays with the owner.
-    permissions: ALL_PERMISSIONS.filter((p) => p !== 'roles:delete' && p !== 'kyc:manage_provider'),
+    // Connecting the company's own e-sign provider account is for the owner only.
+    // Everything except deleting roles and connecting the company's own paid providers (owner only).
+    permissions: ALL_PERMISSIONS.filter((p) => !['roles:delete', 'kyc:manage_provider', 'esign:manage_provider'].includes(p)),
   },
   {
     name: 'Project Director',
@@ -181,6 +183,8 @@ const DEFAULT_ROLES = [
       'messages:manage_templates',
       // Lead sources (website form, ads, portals)
       'lead_sources:view', 'lead_sources:manage',
+      // Sign documents
+      'esign:send',
     ],
   },
   {
@@ -288,6 +292,8 @@ const DEFAULT_ROLES = [
       'calendar:feed',
       // Tally files (make, compare, set Tally names)
       'accounting:tally',
+      // Sign documents
+      'esign:send',
     ],
   },
   {
@@ -347,6 +353,8 @@ const DEFAULT_ROLES = [
       'kyc:check',
       // Lead sources — see what arrived and make leads from what needs a person
       'lead_sources:view',
+      // Sign documents
+      'esign:send',
     ],
   },
   {
@@ -397,6 +405,8 @@ const DEFAULT_ROLES = [
       'calendar:feed',
       // Tally files (make, compare, set Tally names)
       'accounting:tally',
+      // Sign documents
+      'esign:send',
     ],
   },
   {
