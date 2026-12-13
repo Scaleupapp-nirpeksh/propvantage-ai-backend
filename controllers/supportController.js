@@ -19,6 +19,7 @@ import * as testAdapter from '../services/support/inbound/test.js';
 import * as sesAdapter from '../services/support/inbound/ses.js';
 import * as mailgunAdapter from '../services/support/inbound/mailgun.js';
 import { SES_SUBSCRIPTION_CONFIRMATION } from '../services/support/inbound/ses.js';
+import { tokenFromMessage as leadSourceToken } from '../services/leadcapture/tokens.js';
 
 const INBOUND_ADAPTERS = {
   test: testAdapter,
@@ -129,6 +130,14 @@ export const inboundEmail = asyncHandler(async (req, res) => {
   if (!msg || !msg.from) {
     res.status(400);
     throw new Error('Could not parse the inbound message');
+  }
+
+  // Lead sources: portal enquiry emails forwarded to a company's leads-…@ address
+  // become leads instead of tickets (services/leadcapture/emailIntake.js).
+  if (leadSourceToken(msg)) {
+    const { handleLeadCaptureEmail } = await import('../services/leadcapture/emailIntake.js');
+    const outcome = await handleLeadCaptureEmail(msg);
+    return res.status(200).json({ success: true, leadSource: outcome.status });
   }
 
   // 3. Route by RECIPIENT only (never trust an org id in the payload).

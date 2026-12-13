@@ -129,8 +129,18 @@ export async function normalize(req) {
       `Subject: ${subject || ''}`;
   }
 
+  // Envelope recipients: an auto-forwarded email keeps its original To header,
+  // so only these say which of our addresses it was delivered to.
+  const recipients = [
+    ...(Array.isArray(message.receipt?.recipients) ? message.receipt.recipients : []),
+    ...(Array.isArray(mail.destination) ? mail.destination : []),
+  ];
+  const replyTo = Array.isArray(ch.replyTo) ? ch.replyTo[0] : ch.replyTo;
+
   return {
     to,
+    recipients,
+    replyTo,
     from: extractAddress(from),
     fromName: extractName(from),
     subject,

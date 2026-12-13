@@ -30,6 +30,10 @@ export const NOTIFICATION_TYPES = [
   'lead_follow_up_due',
   'milestone_delayed',
   'sale_booked',
+  // Lead sources (website form, ads, portals)
+  'lead_captured',             // → the salesperson a new outside lead was given to
+  'lead_enquired_again',       // → the salesperson whose lead enquired again
+  'lead_capture_needs_you',    // → lead-source managers: something could not be added by itself
   // Chat
   'chat_message',
   'chat_mention',

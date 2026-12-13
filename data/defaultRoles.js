@@ -109,6 +109,8 @@ const DEFAULT_ROLES = [
       'portfolio:manage',
       // Calendar — own private calendar link
       'calendar:feed',
+      // Lead sources (website form, ads, portals)
+      'lead_sources:view', 'lead_sources:manage',
     ],
   },
   {
@@ -177,6 +179,8 @@ const DEFAULT_ROLES = [
       'calendar:feed',
       // WhatsApp message texts
       'messages:manage_templates',
+      // Lead sources (website form, ads, portals)
+      'lead_sources:view', 'lead_sources:manage',
     ],
   },
   {
@@ -224,6 +228,8 @@ const DEFAULT_ROLES = [
       'calendar:feed',
       // WhatsApp message texts
       'messages:manage_templates',
+      // Lead sources (website form, ads, portals)
+      'lead_sources:view', 'lead_sources:manage',
     ],
   },
   {
@@ -336,6 +342,8 @@ const DEFAULT_ROLES = [
       'calendar:feed',
       // Identity checks (PAN, Aadhaar, GST)
       'kyc:check',
+      // Lead sources — see what arrived and make leads from what needs a person
+      'lead_sources:view',
     ],
   },
   {
