@@ -289,6 +289,11 @@ export const PERMISSIONS = {
   SUPPORT: {
     CONFIGURE: 'support:configure', // helpdesk set-up: test ingestion (supportController.ingestTest)
   },
+  // ─── SIGN DOCUMENTS (e-sign) ─────────────────────────
+  ESIGN: {
+    SEND: 'esign:send',                       // send documents for signing, see status, remind, cancel, download
+    MANAGE_PROVIDER: 'esign:manage_provider', // connect the company's own Leegality / Digio account
+  },
 };
 
 export const ALL_PERMISSIONS = Object.values(PERMISSIONS).flatMap((group) =>
@@ -336,6 +341,11 @@ export const CP_PERMISSIONS = {
   COMMISSION_INVOICES: {
     VIEW:   'cp_commission_invoices:view',
     MANAGE: 'cp_commission_invoices:manage',
+  },
+  // Sign documents — a channel partner firm sends its own documents (e.g. a
+  // brokerage invoice for acceptance). CP Owner holds it via ALL_CP_PERMISSIONS.
+  ESIGN: {
+    SEND: 'esign:send',
   },
 };
 

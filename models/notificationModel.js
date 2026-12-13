@@ -81,6 +81,10 @@ export const NOTIFICATION_TYPES = [
   'morale_summary_ready',
   // Voice agent
   'voice_call_completed',      // weekly morale roll-up is ready for a Head or Owner
+  // Sign documents
+  'esign_signed',              // → sender: one signer signed
+  'esign_declined',            // → sender: a signer declined (with reason)
+  'esign_completed',           // → sender: everyone signed; signed copy filed
 ];
 
 export const NOTIFICATION_PRIORITIES = ['low', 'medium', 'high', 'urgent'];
@@ -98,6 +102,8 @@ export const RELATED_ENTITY_TYPES = [
   'SupportTicket',
   // People & Performance — morale roll-ups (Task 6)
   'MoraleSummary',
+  // Sign documents
+  'EsignRequest',
 ];
 
 // =============================================================================

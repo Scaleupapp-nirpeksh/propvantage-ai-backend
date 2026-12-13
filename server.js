@@ -96,6 +96,10 @@ import { registerNightlyPerformanceSnapshotJob } from './jobs/nightlyPerformance
 import { registerMoraleSummariesJob } from './jobs/generateMoraleSummaries.js';
 import { registerReflectionDueReminderJob } from './jobs/reflectionReminders.js';
 import { registerVoicePlaybookJobs } from './jobs/voicePlaybooks.js';
+// Sign documents (one-time-code e-sign + the company's own Aadhaar e-sign provider)
+import esignRoutes from './routes/esignRoutes.js';
+import esignPublicRoutes from './routes/esignPublicRoutes.js';
+import esignCallbackRoutes from './routes/esignCallbackRoutes.js';
 
 // Load environment variables
 dotenv.config();
@@ -136,6 +140,10 @@ app.use(cors({
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
   allowedHeaders: ['Content-Type', 'Authorization'],
 }));
+
+// 2b. E-sign provider updates read their raw body (the provider signs the exact
+//     bytes), so this one route is mounted before the JSON parser.
+app.use('/api/public/esign/callback', esignCallbackRoutes);
 
 // 3. Body parsing with reduced limits
 app.use(express.json({ limit: '2mb' }));
@@ -228,6 +236,8 @@ app.use('/api/home', homeRoutes);
 app.use('/api/mobile', mobileRoutes);
 app.use('/api/public/reports', publicReportRoutes);
 app.use('/api/public/tickets', publicTicketRoutes);
+app.use('/api/public/esign', esignPublicRoutes);
+app.use('/api/esign', esignRoutes);
 app.use('/api/chat', chatRoutes);
 app.use('/api/project-access', projectAccessRoutes);
 app.use('/api/approvals', approvalRoutes);

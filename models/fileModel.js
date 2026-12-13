@@ -29,7 +29,9 @@ const fileSchema = new mongoose.Schema(
     resourceType: {
       type: String,
       required: true,
-      enum: ['Lead', 'Project', 'Sale', 'Unit', 'User', 'Organization', 'Commission', 'Payment', 'Message'],
+      enum: ['Lead', 'Project', 'Sale', 'Unit', 'User', 'Organization', 'Commission', 'Payment', 'Message',
+        // Signed copies from "Sign documents" are filed with the partner or brokerage invoice they belong to.
+        'ChannelPartner', 'CommissionInvoice'],
     },
     // File metadata
     originalName: {

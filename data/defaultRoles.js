@@ -19,7 +19,8 @@ const DEFAULT_ROLES = [
     slug: 'business-head',
     description: 'Top-level management with near-complete access.',
     level: 1,
-    permissions: ALL_PERMISSIONS.filter((p) => p !== 'roles:delete'),
+    // Connecting the company's own e-sign provider account is for the owner only.
+    permissions: ALL_PERMISSIONS.filter((p) => p !== 'roles:delete' && p !== 'esign:manage_provider'),
   },
   {
     name: 'Project Director',
@@ -168,6 +169,8 @@ const DEFAULT_ROLES = [
       'channel_partners:edit_booking_attribution', 'channel_partners:manage_commissions',
       // Reports (Leadership Report Builder)
       'reports:view', 'reports:manage', 'reports:approve',
+      // Sign documents
+      'esign:send',
     ],
   },
   {
@@ -262,6 +265,8 @@ const DEFAULT_ROLES = [
       'competitive_analysis:ai_recommendations',
       // Reports (Leadership Report Builder)
       'reports:view', 'reports:manage', 'reports:approve',
+      // Sign documents
+      'esign:send',
     ],
   },
   {
@@ -315,6 +320,8 @@ const DEFAULT_ROLES = [
       'competitive_analysis:view', 'competitive_analysis:manage_data',
       // Channel Partners — view + attribute (can tag a lead's CP, not manage registry)
       'channel_partners:view', 'channel_partners:attribute',
+      // Sign documents
+      'esign:send',
     ],
   },
   {
@@ -358,6 +365,8 @@ const DEFAULT_ROLES = [
       'approvals:view', 'approvals:approve', 'approvals:reject',
       // Competitive Analysis — view only
       'competitive_analysis:view',
+      // Sign documents
+      'esign:send',
     ],
   },
   {
