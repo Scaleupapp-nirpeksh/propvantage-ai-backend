@@ -140,7 +140,10 @@ describe('upload → review → confirm', () => {
     expect(txn).toMatchObject({ amount: 500000, paymentMethod: 'bank_transfer', status: 'completed', notes: 'From bank statement HDFC-Dec.csv' });
     expect(txn.paymentMethodDetails.referenceNumber).toBe('ICICN52026120112345');
     expect(txn.paymentDate.toISOString()).toBe('2026-12-01T00:00:00.000Z');
-    expect(txn.transactionNumber).toMatch(/^BS-[0-9A-F]{24}$/);
+    // The same receipt numbering as a payment recorded by hand; the deposit's
+    // once-only key is kept apart (sourceKey).
+    expect(txn.transactionNumber).toMatch(/^TXN\d{13}[0-9A-Z]{6}$/);
+    expect(txn.sourceKey).toMatch(/^BS-[0-9A-F]{24}$/);
     expect(txn.paymentAllocations.map((a) => String(a.installment))).toEqual([String(co.rohan.installments[0]._id)]);
     expect((await Installment.findById(co.rohan.installments[0]._id)).status).toBe('paid');
     expect(out.statement.summary.recorded).toEqual({ count: 1, total: 500000 });

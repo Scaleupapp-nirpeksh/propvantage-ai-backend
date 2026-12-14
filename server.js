@@ -103,6 +103,7 @@ import tallyRoutes from './routes/tallyRoutes.js';
 import { startAccountingScheduler } from './services/accounting/accountingSyncService.js';
 import { registerScheduledReportJobs } from './jobs/generateScheduledReports.js';
 import { registerNightlyPerformanceSnapshotJob } from './jobs/nightlyPerformanceSnapshot.js';
+import { registerInstallmentStatusJob } from './jobs/installmentStatusJob.js';
 import { registerMoraleSummariesJob } from './jobs/generateMoraleSummaries.js';
 import { registerReflectionDueReminderJob } from './jobs/reflectionReminders.js';
 import { registerVoicePlaybookJobs } from './jobs/voicePlaybooks.js';
@@ -612,5 +613,12 @@ httpServer.listen(PORT, () => {
     registerLeadCaptureJobs();
   } catch (err) {
     console.error('[leadcapture] Failed to register the Meta conversion sender:', err.message);
+  }
+  // Nightly: unpaid instalments past their due date / grace period move to
+  // "due" / "overdue" (nothing else moved them as the days passed).
+  try {
+    registerInstallmentStatusJob();
+  } catch (err) {
+    console.error('[instalments] Failed to register the daily status refresh:', err.message);
   }
 });

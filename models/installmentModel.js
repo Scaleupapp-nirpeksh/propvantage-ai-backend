@@ -2,6 +2,7 @@
 // Description: Defines the Mongoose schema for individual payment installments with update/recalculation support
 
 import mongoose from 'mongoose';
+import { numberOr } from '../utils/numberOr.js';
 
 // Schema for installment adjustments/modifications
 const installmentAdjustmentSchema = new mongoose.Schema({
@@ -373,7 +374,7 @@ installmentSchema.methods.updateDueDate = async function(newDueDate, userId, rea
   // Recalculate grace period end date
   const PaymentPlan = mongoose.model('PaymentPlan');
   const paymentPlan = await PaymentPlan.findById(this.paymentPlan);
-  const gracePeriodDays = paymentPlan.paymentTerms.gracePeriodDays || 7;
+  const gracePeriodDays = numberOr(paymentPlan?.paymentTerms?.gracePeriodDays, 7);
   
   this.gracePeriodEndDate = new Date(newDueDate.getTime() + (gracePeriodDays * 24 * 60 * 60 * 1000));
   
@@ -431,9 +432,21 @@ installmentSchema.methods.updateStatus = function() {
 };
 
 // Method to waive installment
+// Who may waive is decided by the route (the payments:waive permission, given
+// to senior roles) and a reason is required. `canBeWaived` is no longer a
+// gate: it was set only from a template's "optional" flag, which no screen
+// sets, so every waiver was refused. Only an instalment with money still to
+// pay can be waived.
 installmentSchema.methods.waiveInstallment = async function(userId, reason) {
-  if (!this.canBeWaived) {
-    throw new Error('This installment cannot be waived');
+  if (this.status === 'waived') {
+    throw new Error('This instalment is already waived.');
+  }
+  if (this.status === 'cancelled') {
+    throw new Error('This instalment is cancelled, so it cannot be waived.');
+  }
+  const leftToPay = Math.max(this.pendingAmount || 0, (this.currentAmount || 0) - (this.paidAmount || 0));
+  if (this.status === 'paid' || leftToPay <= 0) {
+    throw new Error('This instalment is already paid in full, so there is nothing to waive.');
   }
   
   // Add adjustment record
@@ -483,7 +496,8 @@ installmentSchema.statics.getInstallmentsWithDetails = async function(filters = 
     .populate('paymentPlan', 'totalAmount status')
     .populate('customer', 'firstName lastName email phone')
     .populate('project', 'name')
-    .populate('linkedTransactions', 'amount paymentDate paymentMethod')
+    // paymentAllocations is needed by the payment's totalAllocated / unallocatedAmount
+    .populate('linkedTransactions', 'amount paymentDate paymentMethod status transactionNumber paymentAllocations')
     .populate('createdBy', 'firstName lastName')
     .populate('lastModifiedBy', 'firstName lastName')
     .sort({ currentDueDate: 1 });

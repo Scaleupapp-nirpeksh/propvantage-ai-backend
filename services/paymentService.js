@@ -7,6 +7,9 @@ import PaymentTransaction from '../models/paymentTransactionModel.js';
 import Project from '../models/projectModel.js';
 import Sale from '../models/salesModel.js';
 import mongoose from 'mongoose';
+import { applyCurrentStatus } from './payments/installmentStatus.js';
+import { countsAsPaid } from './payments/paidStatuses.js';
+import { numberOr } from '../utils/numberOr.js';
 
 /**
  * Creates a new payment plan based on project template and sale details
@@ -88,8 +91,8 @@ const createPaymentPlan = async (saleData, templateName, userId) => {
         discounts: { earlyBirdDiscount: 0, loyaltyDiscount: 0, negotiatedDiscount: saleData.discountAmount || 0, otherDiscounts: 0 }
       },
       paymentTerms: {
-        gracePeriodDays: template.gracePeriodDays || 7,
-        lateFeeRate: template.lateFeeRate || 0,
+        gracePeriodDays: numberOr(template.gracePeriodDays, 7),
+        lateFeeRate: numberOr(template.lateFeeRate, 0),
         interestRate: 0,
         compoundInterest: false
       },
@@ -370,6 +373,7 @@ const processPayment = async (paymentData, allocations, userId) => {
       paymentMethod: paymentData.paymentMethod,
       paymentMethodDetails: paymentData.paymentMethodDetails,
       transactionNumber: paymentData.transactionNumber,
+      ...(paymentData.sourceKey ? { sourceKey: paymentData.sourceKey } : {}),
       status: paymentData.status || 'pending',
       processingFee: paymentData.processingFee || 0,
       bankCharges: paymentData.bankCharges || 0,
@@ -449,15 +453,17 @@ const getPaymentSummary = async (paymentPlanId) => {
       throw new Error('Payment plan not found');
     }
     
-    // ✅ Get installments with fallback to empty array
-    const installments = await Installment.find({ paymentPlan: paymentPlanId }) || [];
-    
+    // ✅ Get installments with fallback to empty array — each with its status
+    // as of today (the stored one can be days old).
+    const installments = applyCurrentStatus(await Installment.find({ paymentPlan: paymentPlanId }) || []);
+
     // ✅ Get transactions with fallback to empty array
     const transactions = await PaymentTransaction.find({ paymentPlan: paymentPlanId }) || [];
-    
-    // ✅ Safe reduce operations with fallbacks
-    const totalPaid = Array.isArray(transactions) 
-      ? transactions.reduce((sum, t) => sum + (t.amount || 0), 0) 
+
+    // ✅ "Paid so far": a bounced cheque, a failed, cancelled or refunded
+    // payment brought in no money, so it does not count.
+    const totalPaid = Array.isArray(transactions)
+      ? transactions.reduce((sum, t) => (countsAsPaid(t) ? sum + (t.amount || 0) : sum), 0)
       : 0;
       
     const totalOutstanding = Array.isArray(installments) 

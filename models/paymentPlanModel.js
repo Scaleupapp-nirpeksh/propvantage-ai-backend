@@ -292,20 +292,25 @@ paymentPlanSchema.methods.calculateFinancialSummary = async function() {
   const totalPaid = transactions.reduce((sum, transaction) => sum + transaction.amount, 0);
   const totalOutstanding = Math.max(0, this.totalAmount - totalPaid);
   
-  // Calculate overdue amounts
+  // Calculate overdue amounts: unpaid instalments past their grace period end
+  // (or due date). Instalments have `currentDueDate` (there is no `dueDate`),
+  // and a stored status can be days old, so the dates decide.
   const now = new Date();
-  const overdueInstallments = installments.filter(inst => 
-    inst.dueDate < now && inst.status === 'pending'
-  );
-  const totalOverdue = overdueInstallments.reduce((sum, inst) => sum + inst.pendingAmount, 0);
-  
+  const isOpen = (inst) => ['pending', 'due', 'overdue', 'partially_paid'].includes(inst.status)
+    && (inst.pendingAmount || 0) > 0;
+  const overdueInstallments = installments.filter(inst => {
+    const end = inst.gracePeriodEndDate || inst.currentDueDate;
+    return isOpen(inst) && end && new Date(end) < now;
+  });
+  const totalOverdue = overdueInstallments.reduce((sum, inst) => sum + (inst.pendingAmount || 0), 0);
+
   // Calculate total late fees
   const totalLateFees = installments.reduce((sum, inst) => sum + (inst.lateFeeAccrued || 0), 0);
-  
-  // Find next due installment
+
+  // Next instalment to pay: the earliest open one
   const nextDueInstallment = installments
-    .filter(inst => inst.status === 'pending')
-    .sort((a, b) => new Date(a.dueDate) - new Date(b.dueDate))[0];
+    .filter(isOpen)
+    .sort((a, b) => new Date(a.currentDueDate) - new Date(b.currentDueDate))[0];
   
   // Find last payment
   const lastPayment = transactions
@@ -318,7 +323,7 @@ paymentPlanSchema.methods.calculateFinancialSummary = async function() {
     totalOverdue,
     totalLateFees,
     nextDueAmount: nextDueInstallment?.pendingAmount || 0,
-    nextDueDate: nextDueInstallment?.dueDate || null,
+    nextDueDate: nextDueInstallment?.currentDueDate || null,
     lastPaymentDate: lastPayment?.paymentDate || null,
     lastPaymentAmount: lastPayment?.amount || 0
   };
