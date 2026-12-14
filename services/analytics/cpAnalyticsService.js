@@ -23,6 +23,20 @@ import {
 } from './_shared.js';
 
 const TERMINAL_STATUSES = ['Booked', 'Lost', 'Unqualified'];
+
+// "Days to booking" = booking date − the day the client was added. It only means something
+// for a booking with a booking date on or after that day: a client entered after their
+// booking (imported or back-dated later) or a booking with no date is LEFT OUT of the
+// average (not counted as 0 or as negative days). Bookings still count as bookings.
+const TIMED_BOOKING = {
+  $and: [
+    { $eq: ['$status', 'Booked'] },
+    { $eq: [{ $type: '$bookedAt' }, 'date'] },
+    { $eq: [{ $type: '$createdAt' }, 'date'] },
+    { $gte: ['$bookedAt', '$createdAt'] },
+  ],
+};
+const DAYS_TO_BOOKING = { $divide: [{ $subtract: ['$bookedAt', '$createdAt'] }, 1000 * 60 * 60 * 24] };
 const FUNNEL_ORDER = [
   'New', 'Contacted', 'Qualified', 'Site Visit Scheduled',
   'Site Visit Completed', 'Negotiating', 'Booked',
@@ -443,15 +457,8 @@ export async function getAgentPerformance(orgId, params, user) {
           totalProspects: { $sum: 1 },
           activityVolume30d: { $sum: '$activityCount30d' },
           commissionGenerated: { $sum: { $cond: [{ $eq: ['$status', 'Booked'] }, '$expectedAmount', 0] } },
-          totalTimeToBookingDays: {
-            $sum: {
-              $cond: [
-                { $and: [{ $eq: ['$status', 'Booked'] }, { $ne: ['$bookedAt', null] }] },
-                { $divide: [{ $subtract: ['$bookedAt', '$createdAt'] }, 1000 * 60 * 60 * 24] },
-                0,
-              ],
-            },
-          },
+          totalTimeToBookingDays: { $sum: { $cond: [TIMED_BOOKING, DAYS_TO_BOOKING, 0] } },
+          timedBookings: { $sum: { $cond: [TIMED_BOOKING, 1, 0] } },
         },
       },
       { $lookup: { from: 'users', localField: '_id', foreignField: '_id', as: 'agent' } },
@@ -467,7 +474,7 @@ export async function getAgentPerformance(orgId, params, user) {
           prospectsBooked: 1,
           totalProspects: 1,
           conversionRate: { $cond: [{ $gt: ['$totalProspects', 0] }, { $divide: ['$prospectsBooked', '$totalProspects'] }, 0] },
-          avgTimeToBookingDays: { $cond: [{ $gt: ['$prospectsBooked', 0] }, { $divide: ['$totalTimeToBookingDays', '$prospectsBooked'] }, 0] },
+          avgTimeToBookingDays: { $cond: [{ $gt: ['$timedBookings', 0] }, { $divide: ['$totalTimeToBookingDays', '$timedBookings'] }, 0] },
           activityVolume30d: 1,
           commissionGenerated: 1,
         },
@@ -552,15 +559,8 @@ export async function getDeveloperPerformance(orgId, params, user) {
           _id: { id: '$devOrg._id', name: '$devOrg.name' },
           prospects: { $sum: 1 },
           booked: { $sum: { $cond: [{ $eq: ['$status', 'Booked'] }, 1, 0] } },
-          totalTimeToBookingDays: {
-            $sum: {
-              $cond: [
-                { $and: [{ $eq: ['$status', 'Booked'] }, { $ne: ['$bookedAt', null] }] },
-                { $divide: [{ $subtract: ['$bookedAt', '$createdAt'] }, 1000 * 60 * 60 * 24] },
-                0,
-              ],
-            },
-          },
+          totalTimeToBookingDays: { $sum: { $cond: [TIMED_BOOKING, DAYS_TO_BOOKING, 0] } },
+          timedBookings: { $sum: { $cond: [TIMED_BOOKING, 1, 0] } },
           commissionRealised: { $sum: '$paidAmount' },
           pushed: { $sum: { $cond: [{ $ne: ['$pushedToLead', null] }, 1, 0] } },
         },
@@ -577,7 +577,7 @@ export async function getDeveloperPerformance(orgId, params, user) {
           name: '$_id.name',
           prospects: 1,
           conversionRate: { $cond: [{ $gt: ['$prospects', 0] }, { $divide: ['$booked', '$prospects'] }, 0] },
-          avgTimeToBookingDays: { $cond: [{ $gt: ['$booked', 0] }, { $divide: ['$totalTimeToBookingDays', '$booked'] }, 0] },
+          avgTimeToBookingDays: { $cond: [{ $gt: ['$timedBookings', 0] }, { $divide: ['$totalTimeToBookingDays', '$timedBookings'] }, 0] },
           commissionRealised: 1,
           leadAcceptanceRate: { $cond: [{ $gt: ['$pushed', 0] }, { $divide: ['$booked', '$pushed'] }, 0] },
         },
@@ -595,15 +595,8 @@ export async function getDeveloperPerformance(orgId, params, user) {
           _id: { id: '$x._id', name: '$x.name' },
           prospects: { $sum: 1 },
           booked: { $sum: { $cond: [{ $eq: ['$status', 'Booked'] }, 1, 0] } },
-          totalTimeToBookingDays: {
-            $sum: {
-              $cond: [
-                { $and: [{ $eq: ['$status', 'Booked'] }, { $ne: ['$bookedAt', null] }] },
-                { $divide: [{ $subtract: ['$bookedAt', '$createdAt'] }, 1000 * 60 * 60 * 24] },
-                0,
-              ],
-            },
-          },
+          totalTimeToBookingDays: { $sum: { $cond: [TIMED_BOOKING, DAYS_TO_BOOKING, 0] } },
+          timedBookings: { $sum: { $cond: [TIMED_BOOKING, 1, 0] } },
           commissionRealised: { $sum: '$paidAmount' },
         },
       },
@@ -615,7 +608,7 @@ export async function getDeveloperPerformance(orgId, params, user) {
           name: '$_id.name',
           prospects: 1,
           conversionRate: { $cond: [{ $gt: ['$prospects', 0] }, { $divide: ['$booked', '$prospects'] }, 0] },
-          avgTimeToBookingDays: { $cond: [{ $gt: ['$booked', 0] }, { $divide: ['$totalTimeToBookingDays', '$booked'] }, 0] },
+          avgTimeToBookingDays: { $cond: [{ $gt: ['$timedBookings', 0] }, { $divide: ['$totalTimeToBookingDays', '$timedBookings'] }, 0] },
           commissionRealised: 1,
           leadAcceptanceRate: { $literal: null }, // N/A for off-platform devs
         },
