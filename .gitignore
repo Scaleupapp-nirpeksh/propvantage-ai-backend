@@ -1,5 +1,6 @@
-# Dependency directories
-node_modules/
+# Dependency directories (no trailing slash: a worktree's node_modules link
+# must be ignored too, or it gets committed and replaces the real folder)
+node_modules
 
 # Environment variables
 .env

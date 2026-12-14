@@ -54,11 +54,22 @@ jobs:
           BEFORE=$(git rev-parse --short HEAD)
           echo "Before: $BEFORE"
           git fetch origin main
+          # node_modules was once committed as a link; drop it from the index so
+          # the pull never touches the real folder (the folder itself stays).
+          if git ls-files --error-unmatch node_modules >/dev/null 2>&1; then
+            git rm --cached -q node_modules
+          fi
           git pull origin main --ff-only
           AFTER=$(git rev-parse --short HEAD)
           echo "After:  $AFTER"
-          # Re-install deps only if package-lock.json actually changed
-          if ! git diff --quiet "$BEFORE" "$AFTER" -- package-lock.json; then
+          # Re-install deps if package-lock.json changed, or if node_modules is
+          # missing or is a link instead of a real folder (a committed link once
+          # replaced it on checkout).
+          if [ -L node_modules ] || [ ! -d node_modules ]; then
+            echo "node_modules missing or a link; running npm ci..."
+            rm -f node_modules
+            npm ci --omit=dev
+          elif ! git diff --quiet "$BEFORE" "$AFTER" -- package-lock.json; then
             echo "package-lock.json changed; running npm ci..."
             npm ci --omit=dev
           else
