@@ -44,7 +44,11 @@ export const buildProviderUpdate = (body = {}) => {
   const $unset = {};
   if (typeof body.isEnabled === 'boolean') $set.isEnabled = body.isEnabled;
 
-  const creds = body.credentials && typeof body.credentials === 'object' ? body.credentials : {};
+  const creds = { ...(body.credentials && typeof body.credentials === 'object' ? body.credentials : {}) };
+  // The iPhone app sends flat keys ("credentials.apiKey": "…"); accept those too.
+  for (const field of [...SECRET_FIELDS, 'baseUrl', 'webhookUrl']) {
+    if (`credentials.${field}` in body) creds[field] = body[`credentials.${field}`];
+  }
   for (const field of [...SECRET_FIELDS, 'baseUrl', 'webhookUrl']) {
     if (!(field in creds)) continue;
     const v = creds[field];

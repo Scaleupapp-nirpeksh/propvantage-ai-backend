@@ -190,6 +190,14 @@ describe('competitor data provider keys', () => {
     expect($unset).toEqual({ 'credentials.apiSecret': '' });
   });
 
+  test('the phone app\'s flat "credentials.apiKey" keys are accepted too', () => {
+    const { $set, $unset } = buildProviderUpdate({
+      'credentials.apiKey': ' k-123456789 ', 'credentials.webhookUrl': '', 'credentials.$where': 'x',
+    });
+    expect($set).toEqual({ 'credentials.apiKey': 'k-123456789' });
+    expect($unset).toEqual({ 'credentials.webhookUrl': '' });
+  });
+
   test('both provider endpoints answer through the masking', () => {
     const src = read('controllers/competitiveAnalysisController.js');
     expect(src).toContain('data: configs.map(presentProviderConfig)');
