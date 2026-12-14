@@ -20,6 +20,9 @@ import * as sesAdapter from '../services/support/inbound/ses.js';
 import * as mailgunAdapter from '../services/support/inbound/mailgun.js';
 import { SES_SUBSCRIPTION_CONFIRMATION } from '../services/support/inbound/ses.js';
 import { tokenFromMessage as leadSourceToken } from '../services/leadcapture/tokens.js';
+import { readableInbound } from '../services/support/inboundContent.js';
+import { signMessageAttachments } from '../services/storedFiles.js';
+import mongoose from 'mongoose';
 
 const INBOUND_ADAPTERS = {
   test: testAdapter,
@@ -63,14 +66,14 @@ export const ingestTest = asyncHandler(async (req, res) => {
     throw new Error('`from` (client email) is required');
   }
 
-  const ticket = await createTicketFromMessage(req.user.organization, {
+  const ticket = await createTicketFromMessage(req.user.organization, readableInbound({
     from,
     fromName,
     subject,
     text,
     html,
     messageId: `test-${Date.now()}`,
-  });
+  }));
 
   res.status(201).json({ success: true, data: ticket });
 });
@@ -132,11 +135,15 @@ export const inboundEmail = asyncHandler(async (req, res) => {
     throw new Error('Could not parse the inbound message');
   }
 
+  // An email with only an HTML body gets a readable text body (with its line
+  // breaks), for the ticket and for the portal enquiry reader.
+  msg = readableInbound(msg);
+
   // Lead sources: portal enquiry emails forwarded to a company's leads-…@ address
   // become leads instead of tickets (services/leadcapture/emailIntake.js).
   if (leadSourceToken(msg)) {
     const { handleLeadCaptureEmail } = await import('../services/leadcapture/emailIntake.js');
-    const outcome = await handleLeadCaptureEmail(msg);
+    const outcome = await handleLeadCaptureEmail(msg.readableHtml ? { ...msg, html: msg.readableHtml } : msg);
     return res.status(200).json({ success: true, leadSource: outcome.status });
   }
 
@@ -263,7 +270,36 @@ export const getTicket = asyncHandler(async (req, res) => {
     throw new Error('Ticket not found');
   }
 
-  res.json({ success: true, data: ticket });
+  // Each kept attachment gets a link that opens it for an hour.
+  const data = ticket.toJSON();
+  await signMessageAttachments(data.messages || [], req.user.organization);
+
+  res.json({ success: true, data });
+});
+
+/**
+ * @desc    A fresh link that opens one file that came with a ticket's email
+ * @route   GET /api/support/:id/attachments/:fileId
+ * @access  Authenticated (same company)
+ */
+export const getTicketAttachment = asyncHandler(async (req, res) => {
+  const ticket = mongoose.isValidObjectId(req.params.id)
+    ? await SupportTicket.findOne({ _id: req.params.id, organization: req.user.organization }).select('messages.attachments').lean()
+    : null;
+  const attachment = (ticket?.messages || [])
+    .flatMap((m) => m.attachments || [])
+    .find((a) => a && a.file && String(a.file) === String(req.params.fileId));
+  if (!attachment) {
+    res.status(404);
+    throw new Error('This file could not be found.');
+  }
+  const copy = { ...attachment };
+  await signMessageAttachments({ attachments: [copy] }, req.user.organization);
+  if (!copy.urlExpiresAt) {
+    res.status(404);
+    throw new Error('This file is no longer kept.');
+  }
+  res.json({ url: copy.url, expiresAt: copy.urlExpiresAt, fileName: copy.fileName || null });
 });
 
 // =============================================================================

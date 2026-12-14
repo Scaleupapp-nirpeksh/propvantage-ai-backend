@@ -13,6 +13,7 @@ import { sendEmail } from '../../utils/emailService.js';
 import { createNotification } from '../notificationService.js';
 import { autoReplyEmail, clientReplyEmail, statusUpdateEmail } from './supportEmails.js';
 import { getOrgInbox } from './supportInboxService.js';
+import { keepTicketAttachments } from './inboundContent.js';
 
 /**
  * The org's helpdesk address, used as the Reply-To on client emails so a reply
@@ -147,6 +148,20 @@ export async function createTicketFromMessage(orgId, msg) {
       },
     ],
   });
+
+  // 1b. Keep the files that came with the email (best effort).
+  if (Array.isArray(msg.attachments) && msg.attachments.length) {
+    try {
+      const keeper = assignee?._id || (await getSystemUser(orgId));
+      const kept = await keepTicketAttachments(ticket, msg.attachments, keeper);
+      if (kept.length) {
+        ticket.messages[0].attachments = kept;
+        await ticket.save();
+      }
+    } catch (err) {
+      console.error(`❌ [supportService] attachments failed for ${displayId}:`, err?.message || err);
+    }
+  }
 
   // 2. Create the linked internal Task. createdBy is required → fall back to a
   //    system user when there is no assignee.
@@ -298,6 +313,16 @@ export async function appendInboundReply(ticketId, msg) {
   }
 
   const now = new Date();
+  // Keep the files that came with the reply (best effort).
+  let attachments = [];
+  if (Array.isArray(msg.attachments) && msg.attachments.length) {
+    try {
+      const keeper = ticket.assignee || (await getSystemUser(ticket.organization));
+      attachments = await keepTicketAttachments(ticket, msg.attachments, keeper);
+    } catch (err) {
+      console.error(`❌ [supportService] attachments failed for ${ticket.displayId}:`, err?.message || err);
+    }
+  }
   ticket.messages.push({
     direction: 'inbound',
     visibility: 'public',
@@ -306,6 +331,7 @@ export async function appendInboundReply(ticketId, msg) {
     html: msg.html,
     messageId: msg.messageId,
     at: now,
+    attachments,
   });
   ticket.lastInboundMessageId = msg.messageId;
 

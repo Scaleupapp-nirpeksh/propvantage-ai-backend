@@ -10,6 +10,7 @@ import rateLimit from 'express-rate-limit';
 import { protect } from '../middleware/authMiddleware.js';
 import {
   inboundEmail,
+  getTicketAttachment,
   ingestTest,
   listTickets,
   getTicket,
@@ -59,6 +60,7 @@ router.post('/inbox/regenerate', regenerateInbox);
 
 router.get('/', listTickets);
 router.get('/:id', getTicket);
+router.get('/:id/attachments/:fileId', getTicketAttachment);
 router.post('/:id/reply', replyToClient);
 router.post('/:id/note', addNote);
 router.patch('/:id/status', updateStatus);

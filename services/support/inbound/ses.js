@@ -112,6 +112,7 @@ export async function normalize(req) {
 
   let text;
   let html;
+  let attachments;
   const rawContent = message.content || mail.content;
   if (rawContent && mailparser?.simpleParser) {
     try {
@@ -119,6 +120,9 @@ export async function normalize(req) {
       const parsed = await mailparser.simpleParser(raw);
       text = parsed.text;
       html = parsed.html || undefined;
+      attachments = (parsed.attachments || [])
+        .filter((a) => a && a.content && a.contentDisposition !== 'inline')
+        .map((a) => ({ filename: a.filename, contentType: a.contentType, content: a.content }));
     } catch {
       // fall through to the header-only fallback below
     }
@@ -149,5 +153,6 @@ export async function normalize(req) {
     messageId,
     inReplyTo,
     references,
+    attachments,
   };
 }

@@ -33,5 +33,7 @@ export function normalize(req) {
     messageId: b.messageId,
     inReplyTo: b.inReplyTo,
     references: b.references,
+    // [{ filename, contentType, content (base64) }]
+    attachments: Array.isArray(b.attachments) ? b.attachments : undefined,
   };
 }
