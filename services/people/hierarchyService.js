@@ -80,7 +80,48 @@ export const HEAD_ROLE_BY_DEPARTMENT = {
 export function isOwnerLevel(user) {
   if (user.role === 'Business Head') return true;
   if (user.roleRef?.isOwnerRole === true) return true;
+  // A company-made role at the Business Head level (level 1 or above it).
+  if (Number.isFinite(user.roleRef?.level) && user.roleRef.level <= 1) return true;
   return false;
+}
+
+// The permission that marks a leader who looks at other people's performance.
+export const LEADERSHIP_PERMISSION = 'dashboard:leadership';
+// Role levels (data/defaultRoles.js): 0 owner, 1 Business Head, 2 Project
+// Director, 3 department heads, 4 managers, 5 executives.
+const HEAD_LEVEL = 3;
+
+const roleLevelOf = (user) => (Number.isFinite(user?.roleRef?.level) ? user.roleRef.level : null);
+const hasPermission = (user, permission) =>
+  Array.isArray(user?.roleRef?.permissions) && user.roleRef.permissions.includes(permission);
+
+/**
+ * Does this person lead a team (team performance)? Decided by permission or
+ * role level, not by the role's name, so company-made head roles work:
+ * the owner level, the leadership permission, a role at head level or above,
+ * or (for older accounts) a built-in head role name.
+ */
+export function canViewTeam(user) {
+  if (!user) return false;
+  if (isOwnerLevel(user)) return true;
+  if (hasPermission(user, LEADERSHIP_PERMISSION)) return true;
+  const level = roleLevelOf(user);
+  if (level !== null && level <= HEAD_LEVEL) return true;
+  return !!(user.role && HEAD_ROLES.has(user.role));
+}
+
+/**
+ * May this person see company performance (every person's numbers)? The owner,
+ * or a role at the Business Head level that has the leadership permission.
+ * Decided by permission and role level, not by the role's name.
+ */
+export function canViewCompany(user) {
+  if (!user) return false;
+  if (user.roleRef?.isOwnerRole === true) return true;
+  const level = roleLevelOf(user);
+  if (level !== null) return level <= 1 && hasPermission(user, LEADERSHIP_PERMISSION);
+  // Older accounts with no role record: the built-in Business Head.
+  return user.role === 'Business Head';
 }
 
 /**
@@ -164,11 +205,20 @@ export async function getTeam(headUser) {
   // Head sees members whose legacy role maps to this head's role.
   // Build the list of member roles that map to headUser.role.
   const headRole = headUser.role; // e.g. 'Sales Head'
-  const memberRoles = Object.entries(DEPARTMENT_BY_ROLE)
-    .filter(([, head]) => head === headRole)
-    .map(([role]) => role);
+  if (headRole && HEAD_ROLES.has(headRole)) {
+    const memberRoles = Object.entries(DEPARTMENT_BY_ROLE)
+      .filter(([, head]) => head === headRole)
+      .map(([role]) => role);
 
-  return User.find({ ...baseQuery, role: { $in: memberRoles } }).lean();
+    return User.find({ ...baseQuery, role: { $in: memberRoles } }).lean();
+  }
+
+  // A leader whose role is not a built-in head (a company-made role): their
+  // team is everyone at a junior role level.
+  const level = roleLevelOf(headUser);
+  if (level === null) return [];
+  const everyone = await User.find(baseQuery).populate('roleRef', 'level').lean();
+  return everyone.filter((u) => Number.isFinite(u.roleRef?.level) && u.roleRef.level > level);
 }
 
 /**
@@ -240,8 +290,8 @@ export async function getSubtree(user) {
     };
   }
 
-  // Check if this user is a Head (has a department beneath them)
-  const isHead = user.role && HEAD_ROLES.has(user.role);
+  // Check if this user leads a team — by permission or role level (canViewTeam)
+  const isHead = canViewTeam(user);
 
   if (isHead) {
     const team = await getTeam(user);

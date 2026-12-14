@@ -4,9 +4,11 @@
 // Location: controllers/userController.js
 
 import asyncHandler from 'express-async-handler';
+import mongoose from 'mongoose';
 import User from '../models/userModel.js';
 import Organization from '../models/organizationModel.js';
 import Role from '../models/roleModel.js';
+import { legacyRoleForRole } from '../utils/legacyRole.js';
 
 // =============================================================================
 // CONFIGURATION AND CONSTANTS
@@ -86,7 +88,9 @@ const canManageUser = (manager, target) => {
  * @returns {Object} - MongoDB query object
  */
 const buildUserQuery = (filters, organizationId) => {
-  const query = { organization: organizationId };
+  // People who were removed stay in the database (their history stays) but are
+  // left out of every people list, including the switched-off one.
+  const query = { organization: organizationId, deletedAt: null };
   
   // Role filter
   if (filters.role && filters.role !== USER_CONTROLLER_CONFIG.STATUS_TYPES.ALL) {
@@ -281,15 +285,18 @@ export const getUsers = asyncHandler(async (req, res) => {
     const [activeCount, pendingCount, inactiveCount] = await Promise.all([
       User.countDocuments({ 
         organization: req.user.organization, 
+        deletedAt: null,
         isActive: true, 
         invitationStatus: 'accepted' 
       }),
       User.countDocuments({ 
         organization: req.user.organization, 
+        deletedAt: null,
         invitationStatus: 'pending' 
       }),
       User.countDocuments({ 
         organization: req.user.organization, 
+        deletedAt: null,
         isActive: false 
       })
     ]);
@@ -466,11 +473,13 @@ export const updateUser = asyncHandler(async (req, res) => {
     // FIND AND VALIDATE USER
     // =============================================================================
     
+    // roleRef is loaded so the "may manage this person" check uses their real
+    // role level, not the older role name.
     const user = await User.findOne({
       _id: userId,
       organization: updaterUser.organization,
-    });
-    
+    }).populate('roleRef', 'name slug level permissions isOwnerRole');
+
     if (!user) {
       return res.status(404).json({
         success: false,
@@ -478,16 +487,73 @@ export const updateUser = asyncHandler(async (req, res) => {
         code: 'USER_NOT_FOUND',
       });
     }
-    
+
     // =============================================================================
     // PERMISSION CHECKS
     // =============================================================================
-    
+
     const isSelfUpdate = userId === updaterUser._id.toString();
     const canManageTarget = canManageUser(updaterUser, user);
-    
+
+    // =============================================================================
+    // RESOLVE THE ROLE BEING ASKED FOR
+    // =============================================================================
+
+    // A role can be named by id (roleRef, the new permission system) or, for
+    // older callers, by its name. A name that matches one of the company's roles
+    // (built-in or company-made) is treated exactly like a roleRef.
+    const { roleRef: newRoleRefId } = req.body;
+    let targetRoleDoc = null;
+
+    if (newRoleRefId) {
+      targetRoleDoc = mongoose.isValidObjectId(newRoleRefId)
+        ? await Role.findOne({
+          _id: newRoleRefId,
+          organization: updaterUser.organization,
+          isActive: true,
+        })
+        : null;
+
+      if (!targetRoleDoc) {
+        return res.status(400).json({
+          success: false,
+          message: 'That role does not exist. Pick a role from the list.',
+          code: 'INVALID_ROLE',
+        });
+      }
+    } else if (typeof role === 'string' && role.trim()) {
+      const roleName = role.trim();
+      targetRoleDoc = await Role.findOne({
+        organization: updaterUser.organization,
+        isActive: true,
+        $or: [{ name: roleName }, { slug: roleName.toLowerCase() }],
+      });
+    }
+
+    const currentRoleRefId = user.roleRef ? (user.roleRef._id || user.roleRef).toString() : null;
+    const roleRefChange = !!targetRoleDoc && currentRoleRefId !== targetRoleDoc._id.toString();
+
+    // Changing anyone's role, including through roleRef, needs the right to
+    // manage that person, and nobody can change their own role.
+    if (roleRefChange) {
+      if (isSelfUpdate) {
+        return res.status(403).json({
+          success: false,
+          message: 'You cannot change your own role. Ask someone above you to do it.',
+          code: 'SELF_ROLE_MODIFICATION_FORBIDDEN',
+        });
+      }
+      if (!canManageTarget) {
+        return res.status(403).json({
+          success: false,
+          message: 'You don\'t have permission to modify this user\'s role or status',
+          code: 'INSUFFICIENT_PERMISSIONS',
+        });
+      }
+    }
+
     // For role and status changes, need management permissions
-    if ((role && role !== user.role) || (isActive !== undefined && isActive !== user.isActive)) {
+    if ((!targetRoleDoc && role && role !== user.role) || (isActive !== undefined && isActive !== user.isActive)) {
       if (!canManageTarget) {
         return res.status(403).json({
           success: false,
@@ -521,24 +587,7 @@ export const updateUser = asyncHandler(async (req, res) => {
     // =============================================================================
     
     // Role change via roleRef (ObjectId) — new permission system
-    const { roleRef: newRoleRefId } = req.body;
-    let targetRoleDoc = null;
-
-    if (newRoleRefId) {
-      targetRoleDoc = await Role.findOne({
-        _id: newRoleRefId,
-        organization: updaterUser.organization,
-        isActive: true,
-      });
-
-      if (!targetRoleDoc) {
-        return res.status(400).json({
-          success: false,
-          message: 'That role does not exist. Pick a role from the list.',
-          code: 'INVALID_ROLE',
-        });
-      }
-
+    if (roleRefChange) {
       // Cannot assign roles at same or higher level
       if (targetRoleDoc.level <= req.userRoleLevel && !req.isOwner) {
         return res.status(403).json({
@@ -557,8 +606,9 @@ export const updateUser = asyncHandler(async (req, res) => {
       }
     }
 
-    // Legacy role string validation (backward compat)
-    if (role && role !== user.role) {
+    // Legacy role string validation (backward compat) — only when the name is
+    // not one of the company's roles.
+    if (!targetRoleDoc && role && role !== user.role) {
       const validRoles = Object.keys(USER_CONTROLLER_CONFIG.ROLE_HIERARCHY);
       if (!validRoles.includes(role)) {
         return res.status(400).json({
@@ -586,9 +636,11 @@ export const updateUser = asyncHandler(async (req, res) => {
     const changes = [];
     
     // Update roleRef if a new role document was found
-    if (targetRoleDoc && (!user.roleRef || user.roleRef.toString() !== targetRoleDoc._id.toString())) {
+    if (roleRefChange) {
       user.roleRef = targetRoleDoc._id;
-      user.role = targetRoleDoc.name; // Keep legacy field in sync
+      // The older field only takes built-in names: keep it on the closest
+      // built-in role (a company-made role never fits it). roleRef is the real role.
+      user.role = legacyRoleForRole(targetRoleDoc);
       hasChanges = true;
       changes.push(`Role: → ${targetRoleDoc.name}`);
     }
@@ -642,17 +694,23 @@ export const updateUser = asyncHandler(async (req, res) => {
     }
     
     if (!hasChanges) {
-      return res.status(400).json({
-        success: false,
-        message: 'No changes detected',
+      // Nothing on the person changed (for example the website saved the same
+      // role while only the project list changed). That is not an error.
+      return res.json({
+        success: true,
+        message: 'Nothing to change',
         code: 'NO_CHANGES',
+        data: {
+          user: enhanceUserData(user),
+          changes: [],
+        },
       });
     }
-    
+
     // =============================================================================
     // SAVE CHANGES AND RESPOND
     // =============================================================================
-    
+
     const updatedUser = await user.save();
     const enhancedUser = enhanceUserData(updatedUser);
     
@@ -852,7 +910,8 @@ export const deleteUser = asyncHandler(async (req, res) => {
     const user = await User.findOne({
       _id: userId,
       organization: deleterUser.organization,
-    });
+      deletedAt: null, // someone already removed is no longer in the list
+    }).populate('roleRef', 'name slug level permissions isOwnerRole');
     
     if (!user) {
       return res.status(404).json({
@@ -905,17 +964,25 @@ export const deleteUser = asyncHandler(async (req, res) => {
     // PERFORM SOFT DELETE
     // =============================================================================
     
+    // The record is kept (never hard-deleted) so the person's history stays.
+    // deletedAt takes them out of the people lists, including the switched-off one.
     user.isActive = false;
     user.deletedAt = new Date();
     user.deletedBy = deleterUser._id;
+    if (user.invitationStatus === 'pending') {
+      // An open invite link must stop working once the person is removed.
+      user.invitationStatus = 'revoked';
+      user.revokedAt = new Date();
+      user.revokedBy = deleterUser._id;
+    }
     
     await user.save();
     
-    console.log(`✅ User ${user.email} soft deleted successfully`);
+    console.log(`✅ User ${user._id} removed (record kept)`);
     
     res.json({
       success: true,
-      message: `User ${user.firstName} ${user.lastName} has been deactivated`,
+      message: `${user.firstName} ${user.lastName} has been removed`,
       data: {
         user: {
           _id: user._id,

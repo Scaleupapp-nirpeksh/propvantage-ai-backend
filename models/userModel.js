@@ -6,6 +6,7 @@
 import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
+import { LEGACY_ROLE_NAMES } from '../utils/legacyRole.js';
 
 // =============================================================================
 // USER SCHEMA DEFINITION
@@ -94,22 +95,10 @@ const userSchema = new mongoose.Schema(
     
     role: {
       type: String,
+      // The built-in names only. A company-made role lives in roleRef; this
+      // field then holds the closest built-in name (utils/legacyRole.js).
       enum: {
-        values: [
-          'Business Head',
-          'Sales Head',
-          'Marketing Head',
-          'Finance Head',
-          'Legal Head',
-          'CRM Head',
-          'Project Director',
-          'Sales Manager',
-          'Finance Manager',
-          'Channel Partner Manager',
-          'Sales Executive',
-          'Channel Partner Admin',
-          'Channel Partner Agent',
-        ],
+        values: [...LEGACY_ROLE_NAMES],
         message: 'Invalid role specified'
       },
       index: true,
@@ -132,6 +121,19 @@ const userSchema = new mongoose.Schema(
       type: Boolean,
       default: false, // Default to false - activated when invitation is accepted
       index: true,
+    },
+
+    // Set when someone removes the person ("Remove" in People). The record is
+    // never deleted, so their history stays; removed people are left out of
+    // the people lists. They are also switched off (isActive false).
+    deletedAt: {
+      type: Date,
+      default: null,
+    },
+    deletedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
     },
     
     lastLogin: {

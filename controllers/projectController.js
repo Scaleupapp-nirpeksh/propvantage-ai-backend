@@ -2,6 +2,7 @@
 // Description: Handles the business logic for creating and managing projects.
 
 import asyncHandler from 'express-async-handler';
+import { projectForViewer } from '../utils/projectBankPrivacy.js';
 import Project from '../models/projectModel.js';
 import Unit from '../models/unitModel.js';
 import Lead from '../models/leadModel.js';
@@ -69,7 +70,8 @@ const getProjects = asyncHandler(async (req, res) => {
   res.json({
     success: true,
     count: projects.length,
-    data: projects
+    // Bank account numbers only in full for finance / project managers.
+    data: projects.map((p) => projectForViewer(p, req))
   });
 });
 
@@ -145,7 +147,7 @@ const getProjectById = asyncHandler(async (req, res) => {
   res.json({
     success: true,
     data: {
-      ...project.toObject(),
+      ...projectForViewer(project, req),
       units,
       statistics: projectStats,
       competitiveData,

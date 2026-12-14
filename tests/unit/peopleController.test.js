@@ -63,6 +63,9 @@ const mockIsOwnerLevel = jest.fn();
 const mockGetSubtree   = jest.fn();
 jest.unstable_mockModule('../../services/people/hierarchyService.js', () => ({
   isOwnerLevel:        mockIsOwnerLevel,
+  // Company performance access follows the owner-level mock in these tests.
+  canViewCompany:      (...a) => mockIsOwnerLevel(...a),
+  canViewTeam:         jest.fn(),
   getSubtree:          mockGetSubtree,
   getTeam:             jest.fn(),
   getManagerChain:     jest.fn(),
@@ -326,7 +329,7 @@ describe('getTeam', () => {
     const req = { user: MEMBER_USER, query: {} };
     const res = mockRes();
 
-    await expect(call(getTeam, req, res)).rejects.toThrow(/team dashboard/i);
+    await expect(call(getTeam, req, res)).rejects.toThrow(/team performance/i);
     expect(res.status).toHaveBeenCalledWith(403);
     expect(mockGetTeamDashboard).not.toHaveBeenCalled();
   });

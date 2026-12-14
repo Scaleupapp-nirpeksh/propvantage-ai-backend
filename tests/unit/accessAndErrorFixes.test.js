@@ -4,7 +4,7 @@
 // deactivated accounts, and the lead payload strip.
 import { describe, test, expect } from '@jest/globals';
 
-import { resolveErrorResponse, clientStatusFromError } from '../../middleware/errorMiddleware.js';
+import { resolveErrorResponse, clientStatusFromError, SERVER_FAULT_MESSAGE } from '../../middleware/errorMiddleware.js';
 import { computeNextRunAt, zonedTimeToUtc, zonedParts, isValidTimeZone } from '../../services/reports/scheduleHelper.js';
 import { hideUnsentAnswers, reflectionsForViewer } from '../../services/people/reflectionVisibility.js';
 import { ALL_PERMISSIONS, PERMISSIONS, PERMISSION_GROUPS, findInvalidPermissions } from '../../config/permissions.js';
@@ -31,13 +31,13 @@ describe('resolveErrorResponse', () => {
 
   test('an error with no status is a 500 and its message is hidden in production only', () => {
     const err = new Error('connect ECONNREFUSED 10.0.0.4:27017');
-    expect(resolveErrorResponse(err, 200, true)).toEqual({ statusCode: 500, message: 'Internal server error' });
+    expect(resolveErrorResponse(err, 200, true)).toEqual({ statusCode: 500, message: SERVER_FAULT_MESSAGE });
     expect(resolveErrorResponse(err, 200, false)).toEqual({ statusCode: 500, message: err.message });
   });
 
   test('a 5xx statusCode on the error is not passed through', () => {
     expect(resolveErrorResponse(refusal(502, 'Audio transcription failed'), 200, true))
-      .toEqual({ statusCode: 500, message: 'Internal server error' });
+      .toEqual({ statusCode: 500, message: SERVER_FAULT_MESSAGE });
   });
 
   test('a status the controller already set wins over the error', () => {
@@ -49,11 +49,11 @@ describe('resolveErrorResponse', () => {
     class APIError extends Error {}
     const sdk = Object.assign(new APIError('Incorrect API key provided: sk-abc'), { status: 401, statusCode: 401 });
     expect(clientStatusFromError(sdk)).toBeNull();
-    expect(resolveErrorResponse(sdk, 200, true)).toEqual({ statusCode: 500, message: 'Internal server error' });
+    expect(resolveErrorResponse(sdk, 200, true)).toEqual({ statusCode: 500, message: SERVER_FAULT_MESSAGE });
 
     // A plain Error that only carries `status` (how vapiClient reports an upstream failure).
     const upstream = Object.assign(new Error('Vapi POST /call → 401: bad key'), { status: 401 });
-    expect(resolveErrorResponse(upstream, 200, true)).toEqual({ statusCode: 500, message: 'Internal server error' });
+    expect(resolveErrorResponse(upstream, 200, true)).toEqual({ statusCode: 500, message: SERVER_FAULT_MESSAGE });
   });
 
   test('errors explicitly marked expose (body-parser / http-errors) keep their 4xx', () => {

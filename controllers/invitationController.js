@@ -8,7 +8,9 @@ import bcrypt from 'bcryptjs';
 import User from '../models/userModel.js';
 import Organization from '../models/organizationModel.js';
 import Role from '../models/roleModel.js';
+import mongoose from 'mongoose';
 import  generateToken  from '../utils/generateToken.js';
+import { legacyRoleForRole, isLegacyRoleName } from '../utils/legacyRole.js';
 
 // =============================================================================
 // INVITATION CONFIGURATION
@@ -100,17 +102,47 @@ const validateInvitationInput = (data) => {
     }
   }
   
-  // Role validation
-  if (!data.role) {
-    errors.push('Role is required');
-  } else {
-    const validRoles = Object.keys(INVITATION_CONFIG.ROLE_HIERARCHY);
-    if (!validRoles.includes(data.role)) {
-      errors.push('Invalid role specified');
-    }
+  // Role validation. The role itself (built-in or company-made) is looked up
+  // in the company's roles by generateInvitationLink.
+  if (!data.role && !data.roleRef) {
+    errors.push('Choose a role');
   }
-  
+
   return errors;
+};
+
+/**
+ * Find the company's role being asked for in an invite. The role can be named
+ * by id (roleRef / roleId), by name or by slug (the website sends the slug).
+ * @returns {Promise<Object|null>} the Role document, or null when there is none
+ */
+const findInviteRole = async (organizationId, { role, roleRef }) => {
+  if (roleRef) {
+    if (!mongoose.isValidObjectId(roleRef)) return null;
+    return Role.findOne({ _id: roleRef, organization: organizationId, isActive: true });
+  }
+  if (typeof role !== 'string' || !role.trim()) return null;
+  const name = role.trim();
+  return Role.findOne({
+    organization: organizationId,
+    isActive: true,
+    $or: [{ name }, { slug: name.toLowerCase() }],
+  });
+};
+
+/**
+ * The level used to decide who may resend or withdraw a pending invite: the
+ * invited person's role level when they have one, else the older role name.
+ */
+const inviteeRoleTarget = async (user) => {
+  if (user?.roleRef && typeof user.roleRef === 'object' && user.roleRef.level !== undefined) {
+    return user.roleRef;
+  }
+  if (user?.roleRef) {
+    const roleDoc = await Role.findById(user.roleRef).select('level isOwnerRole').lean();
+    if (roleDoc && roleDoc.level !== undefined) return roleDoc;
+  }
+  return user?.role;
 };
 
 /**
@@ -199,15 +231,16 @@ const validatePassword = (password) => {
 export const generateInvitationLink = async (req, res) => {
   try {
     const { firstName, lastName, email, role } = req.body;
+    const roleRefInput = req.body.roleRef || req.body.roleId;
     const inviterUser = req.user;
-    
+
     console.log(`🔗 Generating invitation link from UI for ${email} by ${inviterUser.email}`);
-    
+
     // =============================================================================
     // INPUT VALIDATION
     // =============================================================================
-    
-    const validationErrors = validateInvitationInput({ firstName, lastName, email, role });
+
+    const validationErrors = validateInvitationInput({ firstName, lastName, email, role, roleRef: roleRefInput });
     if (validationErrors.length > 0) {
       return res.status(400).json({
         success: false,
@@ -216,16 +249,37 @@ export const generateInvitationLink = async (req, res) => {
         code: 'VALIDATION_ERROR',
       });
     }
-    
+
+    // The role can be a built-in or a company-made one: look it up in the
+    // company's roles (by id, name or slug).
+    const roleDoc = await findInviteRole(inviterUser.organization, { role, roleRef: roleRefInput });
+    if (!roleDoc && !isLegacyRoleName(role)) {
+      return res.status(400).json({
+        success: false,
+        message: 'That role does not exist. Pick a role from the list.',
+        errors: ['That role does not exist. Pick a role from the list.'],
+        code: 'INVALID_ROLE',
+      });
+    }
+    if (roleDoc?.isOwnerRole) {
+      return res.status(403).json({
+        success: false,
+        message: 'The owner role cannot be given in an invite. Use "Change owner" instead.',
+        code: 'OWNER_ROLE_RESTRICTED',
+      });
+    }
+    const roleName = roleDoc ? roleDoc.name : role;
+    const legacyRole = roleDoc ? legacyRoleForRole(roleDoc) : role;
+
     // =============================================================================
     // PERMISSION CHECKS
     // =============================================================================
-    
+
     // Check if inviter has permission to invite this role
-    if (!canUserInviteRole(inviterUser, role)) {
+    if (!canUserInviteRole(inviterUser, roleDoc || role)) {
       return res.status(403).json({
         success: false,
-        message: `You don't have permission to invite users with role: ${role}`,
+        message: `You don't have permission to invite people with the role ${roleName}`,
         code: 'INSUFFICIENT_PERMISSIONS',
       });
     }
@@ -298,25 +352,22 @@ export const generateInvitationLink = async (req, res) => {
     let isNewUser = false;
     
     if (existingUser && existingUser.invitationStatus === 'expired') {
-      // Reuse existing expired user
+      // Reuse existing expired user, with the role chosen now
       user = existingUser;
+      user.role = legacyRole;
+      user.roleRef = roleDoc?._id || null;
       console.log(`♻️ Reusing expired invitation for ${email}`);
     } else {
       // Create new user
       isNewUser = true;
-      // Look up the Role document for this role name in the org
-      const roleDoc = await Role.findOne({
-        organization: inviterUser.organization,
-        name: role,
-        isActive: true,
-      });
 
       user = new User({
         organization: inviterUser.organization,
         firstName: firstName.trim(),
         lastName: lastName.trim(),
         email: email.toLowerCase(),
-        role: role,
+        // The older field keeps a built-in name; roleRef carries the real role.
+        role: legacyRole,
         roleRef: roleDoc?._id || null,
         isActive: false, // Will be activated when invitation is accepted
         invitedBy: inviterUser._id,
@@ -366,6 +417,8 @@ export const generateInvitationLink = async (req, res) => {
         lastName: user.lastName,
         email: user.email,
         role: user.role,
+        roleRef: user.roleRef || null,
+        roleName,
         invitationStatus: user.invitationStatus,
         invitedAt: user.invitedAt,
         invitationExpiry: user.invitationExpiry,
@@ -814,7 +867,7 @@ export const resendInvitation = async (req, res) => {
     }
     
     // Check permissions
-    if (!canUserInviteRole(inviterUser, user.role)) {
+    if (!canUserInviteRole(inviterUser, await inviteeRoleTarget(user))) {
       return res.status(403).json({
         success: false,
         message: 'You don\'t have permission to manage this user',
@@ -894,7 +947,7 @@ export const revokeInvitation = async (req, res) => {
     }
     
     // Check permissions
-    if (!canUserInviteRole(revokerUser, user.role)) {
+    if (!canUserInviteRole(revokerUser, await inviteeRoleTarget(user))) {
       return res.status(403).json({
         success: false,
         message: 'You don\'t have permission to manage this user',
@@ -1052,7 +1105,7 @@ export const refreshInvitationToken = async (req, res) => {
     }
     
     // Check permissions
-    if (!canUserInviteRole(refresherUser, user.role)) {
+    if (!canUserInviteRole(refresherUser, await inviteeRoleTarget(user))) {
       return res.status(403).json({
         success: false,
         message: 'You don\'t have permission to manage this user',

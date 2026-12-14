@@ -64,13 +64,27 @@ const notFound = (req, res, next) => {
       message = Object.values(err.errors).map(e => e.message).join('; ');
     }
 
-    // Never expose internal error details in production
-    if (isProduction && statusCode === 500) {
-      message = 'Internal server error';
+    // Never expose internal error details in production. A 5xx a controller
+    // set (502/503/504) keeps its message only when the controller wrote it
+    // (a plain Error); a vendor / SDK error's text never goes out.
+    if (isProduction && statusCode >= 500) {
+      const isPlainError = !!err && Object.getPrototypeOf(err) === Error.prototype;
+      if (statusCode === 500) message = SERVER_FAULT_MESSAGE;
+      else if (!isPlainError) message = statusCode === 503 ? UNAVAILABLE_MESSAGE : SERVER_FAULT_MESSAGE;
     }
 
     return { statusCode, message };
   };
+
+  // Plain words for people (no "Internal server error").
+  const SERVER_FAULT_MESSAGE = 'Something went wrong on our side. Please try again.';
+  const UNAVAILABLE_MESSAGE = 'This is not available right now. Please try again in a few minutes.';
+
+  /**
+   * Only a developer's own machine gets the stack (NODE_ENV=development).
+   * Production, tests and an unset NODE_ENV never send one.
+   */
+  const shouldSendStack = (env = process.env.NODE_ENV) => env === 'development';
 
   /**
    * General-purpose error handling middleware.
@@ -90,10 +104,10 @@ const notFound = (req, res, next) => {
       console.error(`[errorHandler] ${statusCode} ${req.method} ${req.originalUrl} ::`, err.stack || err.message);
     }
 
-    res.status(statusCode).json({
-      message: message,
-      stack: isProduction ? null : err.stack,
-    });
+    // No stack ever leaves in production (not even "stack: null").
+    const body = { message };
+    if (!isProduction && shouldSendStack()) body.stack = err?.stack;
+    res.status(statusCode).json(body);
   };
   
-  export { notFound, errorHandler, resolveErrorResponse, clientStatusFromError };
+  export { notFound, errorHandler, resolveErrorResponse, clientStatusFromError, shouldSendStack, SERVER_FAULT_MESSAGE };

@@ -21,7 +21,7 @@ import {
   validate,
 } from '../middleware/validationSchemas.js';
 import { protect } from '../middleware/authMiddleware.js';
-import { verifyCsrfOrigin } from '../middleware/csrfProtection.js';
+import { verifyCsrfOrigin, verifyCsrfOriginUnlessBearer } from '../middleware/csrfProtection.js';
 
 const router = express.Router();
 
@@ -75,6 +75,20 @@ const passwordResetLimiter = rateLimit({
   legacyHeaders: false,
 });
 
+// Rate limiter for changing your own password while signed in — its own limit,
+// counted per person (not per office internet connection), so it never shares
+// the forgot / reset password limit. 10 tries per 15 minutes.
+const changePasswordLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  keyGenerator: (req) => (req.user?._id ? `user:${req.user._id}` : `ip:${req.ip}`),
+  message: {
+    message: 'Too many tries to change your password. Please wait 15 minutes and try again.',
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
 // @route   POST /api/auth/forgot-password
 // @desc    Email a one-time password reset link
 // @access  Public
@@ -88,11 +102,13 @@ router.post('/reset-password', passwordResetLimiter, validate(resetPasswordSchem
 // @route   POST /api/auth/change-password
 // @desc    Change the signed-in user's password (signs out every session)
 // @access  Private
+// The phone apps send a Bearer token and no cookie; such a request cannot be
+// forged by another website, so it skips the Origin check (see csrfProtection.js).
 router.post(
   '/change-password',
   protect,
-  passwordResetLimiter,
-  verifyCsrfOrigin,
+  changePasswordLimiter,
+  verifyCsrfOriginUnlessBearer,
   validate(changePasswordSchema),
   changePassword
 );
@@ -136,6 +152,6 @@ router.post('/mobile/logout', mobileLogoutHandler);
 // @route   POST /api/auth/logout-all
 // @desc    Revoke all refresh tokens for the authenticated user
 // @access  Private
-router.post('/logout-all', verifyCsrfOrigin, protect, logoutAllDevices);
+router.post('/logout-all', verifyCsrfOriginUnlessBearer, protect, logoutAllDevices);
 
 export default router;

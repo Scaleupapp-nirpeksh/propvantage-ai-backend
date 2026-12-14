@@ -301,6 +301,9 @@ const updateApprovalPolicy = asyncHandler(async (req, res) => {
     }
   }
   policy.lastModifiedBy = req.user._id;
+  // Older policies (seeded for demo companies) were stored without createdBy,
+  // which is required, so every save failed. The person editing fills the gap.
+  if (!policy.createdBy) policy.createdBy = req.user._id;
 
   await policy.save();
   res.json(policy);

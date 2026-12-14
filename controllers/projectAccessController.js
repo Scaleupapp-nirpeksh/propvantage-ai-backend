@@ -13,6 +13,30 @@ import Project from '../models/projectModel.js';
  * @access  Private (any authenticated user)
  */
 const getMyProjects = asyncHandler(async (req, res) => {
+  // The owner sees every project without being assigned to any. Answer with
+  // all the company's projects in the same shape as assignments, so the
+  // website and the app treat it as "all projects".
+  if (req.hasFullProjectAccess) {
+    const projects = await Project.find({ organization: req.user.organization })
+      .select('name type status location totalUnits priceRange')
+      .sort({ name: 1 })
+      .lean();
+    return res.json({
+      success: true,
+      count: projects.length,
+      fullAccess: true,
+      data: projects.map((project) => ({
+        _id: project._id,
+        organization: req.user.organization,
+        user: req.user._id,
+        project,
+        assignedBy: null,
+        assignedAt: null,
+        fullAccess: true,
+      })),
+    });
+  }
+
   const assignments = await ProjectAssignment.find({
     organization: req.user.organization,
     user: req.user._id,
@@ -24,9 +48,18 @@ const getMyProjects = asyncHandler(async (req, res) => {
   res.json({
     success: true,
     count: assignments.length,
+    fullAccess: false,
     data: assignments,
   });
 });
+
+/**
+ * May the caller grant access to this project? The owner (full access, where
+ * accessibleProjectIds is null) may grant any project of the company.
+ */
+const callerCanGrant = (req, projectId) =>
+  req.hasFullProjectAccess === true
+  || (Array.isArray(req.accessibleProjectIds) && req.accessibleProjectIds.includes(String(projectId)));
 
 /**
  * @desc    Get all users assigned to a project
@@ -110,7 +143,7 @@ const assignUserToProject = asyncHandler(async (req, res) => {
 
   if (!userId || !projectId) {
     res.status(400);
-    throw new Error('userId and projectId are required');
+    throw new Error('Choose a person and a project.');
   }
 
   // Validate user exists in org
@@ -136,7 +169,7 @@ const assignUserToProject = asyncHandler(async (req, res) => {
   }
 
   // Caller must have access to this project themselves
-  if (!req.accessibleProjectIds.includes(projectId.toString())) {
+  if (!callerCanGrant(req, projectId)) {
     res.status(403);
     throw new Error(
       'You can only grant access to projects you have access to'
@@ -205,9 +238,7 @@ const bulkAssignUsers = asyncHandler(async (req, res) => {
   const validProjectIds = projects.map((p) => p._id.toString());
 
   // Caller must have access to all target projects
-  const inaccessible = validProjectIds.filter(
-    (pid) => !req.accessibleProjectIds.includes(pid)
-  );
+  const inaccessible = validProjectIds.filter((pid) => !callerCanGrant(req, pid));
   if (inaccessible.length > 0) {
     res.status(403);
     throw new Error(
@@ -266,7 +297,7 @@ const revokeAccess = asyncHandler(async (req, res) => {
 
   if (!userId || !projectId) {
     res.status(400);
-    throw new Error('userId and projectId are required');
+    throw new Error('Choose a person and a project.');
   }
 
   const result = await ProjectAssignment.findOneAndDelete({

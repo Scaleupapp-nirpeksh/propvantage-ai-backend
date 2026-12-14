@@ -192,12 +192,11 @@ async function buildDeveloperOrg({
     invoicePolicy: { commissionInvoiceTriggerPct: invoicePolicyTriggerPct },
   });
 
-  // Roles + approval policies
+  // Roles (approval policies are seeded once the owner exists: they need createdBy)
   await seedDefaultRoles(org._id);
-  await seedDefaultApprovalPolicies(org._id);
   const allRoles = await Role.find({ organization: org._id });
   const roleByName = Object.fromEntries(allRoles.map((r) => [r.name, r]));
-  console.log(`   ✅ org created + ${allRoles.length} roles + approval policies seeded`);
+  console.log(`   ✅ org created + ${allRoles.length} roles`);
 
   // Users
   const users = {};
@@ -224,6 +223,10 @@ async function buildDeveloperOrg({
   console.log(`   ✅ ${Object.keys(users).length} users created`);
 
   const owner = users[userSpecs[0].key];
+
+  // Approval policies need createdBy, or every later rule change fails.
+  await seedDefaultApprovalPolicies(org._id, owner?._id);
+  console.log('   ✅ approval policies seeded');
 
   // Projects + towers + units
   const projectsCreated = [];
@@ -1132,7 +1135,8 @@ async function main() {
     console.log('🌟  PHASE B1 — PROPVANTAGE DEMO REALTY (ultra-luxury Mumbai)');
     console.log('═'.repeat(70));
     const { org: pvOrg, users: pvUsers } = await seedOrgAndUsers();
-    await seedDefaultApprovalPolicies(pvOrg._id);
+    // createdBy is required on approval policies: the owner (first user) makes them.
+    await seedDefaultApprovalPolicies(pvOrg._id, Object.values(pvUsers)[0]?._id);
     const projectsObj = await seedProjects(pvOrg);
     const projects = [projectsObj.bkcProject, projectsObj.worliProject, projectsObj.bandraProject];
     await seedProjectAssignments(pvOrg, pvUsers, projects);

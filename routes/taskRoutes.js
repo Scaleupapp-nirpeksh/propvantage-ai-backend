@@ -53,9 +53,10 @@ router.get(
 // =============================================================================
 // BULK OPERATIONS
 // =============================================================================
+// Giving tasks to someone needs the assign right as well as bulk actions.
 router.put(
   '/bulk/assign',
-  hasPermission(PERMISSIONS.TASKS.BULK_OPERATIONS),
+  hasPermission(PERMISSIONS.TASKS.BULK_OPERATIONS, PERMISSIONS.TASKS.ASSIGN),
   bulkAssign
 );
 router.put(

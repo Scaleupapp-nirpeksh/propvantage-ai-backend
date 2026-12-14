@@ -178,6 +178,11 @@ const DEFAULT_POLICIES = [
  * @returns {Array} Created/updated policy documents
  */
 export const seedDefaultApprovalPolicies = async (organizationId, createdByUserId) => {
+  // createdBy is required on a policy. Without it the policy is stored anyway
+  // (upsert skips validation) and every later rule change fails to save.
+  if (!createdByUserId) {
+    throw new Error('seedDefaultApprovalPolicies needs the id of the person who creates the policies (createdBy).');
+  }
   const results = [];
 
   for (const policyData of DEFAULT_POLICIES) {

@@ -21,7 +21,7 @@
 //     Roster of Head scorecards + org-level rollup.
 
 import mongoose from 'mongoose';
-import { getSubtree, getTeam, isOwnerLevel, HEAD_ROLE_BY_DEPARTMENT } from './hierarchyService.js';
+import { getSubtree, getTeam, isOwnerLevel, canViewCompany, HEAD_ROLE_BY_DEPARTMENT } from './hierarchyService.js';
 import { computeMetrics, teamMedians, resolveWindow, METRIC_KEYS } from './performanceSignalsService.js';
 import { getOrSeedTarget, computeAttainment } from './targetService.js';
 import { detectFlags } from './redFlagService.js';
@@ -314,8 +314,8 @@ const RATE_METRIC_KEYS = new Set(['conversionRate', 'taskSlaRate', 'ticketAvgRes
  * @returns {Promise<{ heads: object[], orgRollup: object }>}
  */
 export async function getOrgDashboard(owner, range) {
-  if (!isOwnerLevel(owner)) {
-    const err = new Error('Only the org owner may view the org dashboard');
+  if (!canViewCompany(owner)) {
+    const err = new Error('Only the company owner and the Business Head can see company performance.');
     err.statusCode = 403;
     throw err;
   }
@@ -387,23 +387,7 @@ export async function getOrgDashboard(owner, range) {
     }),
   );
 
-  // ── 3. Build orgRollup ───────────────────────────────────────────
-  // Sum additive metrics from all teamRollups; use global teamMedians for rates.
-  const globalMedians = await teamMedians(orgId, owner, 'month', from);
-
-  const orgRollup = zeroMetrics();
-  for (const headEntry of heads) {
-    for (const key of METRIC_KEYS) {
-      if (!RATE_METRIC_KEYS.has(key)) {
-        orgRollup[key] += headEntry.teamRollup[key] ?? 0;
-      }
-    }
-  }
-  orgRollup.conversionRate         = globalMedians.conversionRate         ?? 0;
-  orgRollup.taskSlaRate            = globalMedians.taskSlaRate            ?? 0;
-  orgRollup.ticketAvgResolutionHrs = globalMedians.ticketAvgResolutionHrs ?? 0;
-
-  // ── 4. Build flat members roster (all active org members) ────────
+  // ── 3. Build flat members roster (all active org members) ────────
   const allActiveMembers = await User.find({
     organization: orgId,
     isActive:     true,
@@ -433,6 +417,24 @@ export async function getOrgDashboard(owner, range) {
       };
     }),
   );
+
+  // ── 4. Build orgRollup ───────────────────────────────────────────
+  // Sum additive metrics over EVERY active person (not only the heads' teams:
+  // with no reporting lines those were empty and the company showed all zero).
+  // Rate metrics use the global teamMedians.
+  const globalMedians = await teamMedians(orgId, owner, 'month', from);
+
+  const orgRollup = zeroMetrics();
+  for (const entry of members) {
+    for (const key of METRIC_KEYS) {
+      if (!RATE_METRIC_KEYS.has(key)) {
+        orgRollup[key] += entry.metrics?.[key] ?? 0;
+      }
+    }
+  }
+  orgRollup.conversionRate         = globalMedians.conversionRate         ?? 0;
+  orgRollup.taskSlaRate            = globalMedians.taskSlaRate            ?? 0;
+  orgRollup.ticketAvgResolutionHrs = globalMedians.ticketAvgResolutionHrs ?? 0;
 
   return { heads, orgRollup, members };
 }

@@ -6,6 +6,9 @@ import Role from '../models/roleModel.js';
 import User from '../models/userModel.js';
 import { ALL_PERMISSIONS, PERMISSION_GROUPS, findInvalidPermissions } from '../config/permissions.js';
 
+// The built-in Business Head role. Ownership transfer depends on it.
+export const BUSINESS_HEAD_SLUG = 'business-head';
+
 /**
  * @desc    Get all roles for the user's organization
  * @route   GET /api/roles
@@ -192,7 +195,15 @@ const updateRole = asyncHandler(async (req, res) => {
     role.level = level;
   }
 
-  if (name) role.name = name;
+  if (name) {
+    // Renaming would change the role's slug, and "Change owner" finds the
+    // Business Head role by it.
+    if (role.slug === BUSINESS_HEAD_SLUG && name.trim() !== role.name) {
+      res.status(400);
+      throw new Error('The Business Head role cannot be renamed. It is needed when the company owner changes.');
+    }
+    role.name = name;
+  }
   if (description !== undefined) role.description = description;
 
   await role.save();
@@ -222,6 +233,13 @@ const deleteRole = asyncHandler(async (req, res) => {
   if (role.isOwnerRole) {
     res.status(403);
     throw new Error('Cannot delete the Organization Owner role');
+  }
+
+  // "Change owner" moves the current owner to the Business Head role, so that
+  // role must always exist.
+  if (role.slug === BUSINESS_HEAD_SLUG) {
+    res.status(400);
+    throw new Error('The Business Head role cannot be deleted. It is needed when the company owner changes.');
   }
 
   if (role.level <= req.userRoleLevel) {
@@ -356,15 +374,20 @@ const transferOwnership = asyncHandler(async (req, res) => {
     isOwnerRole: true,
   });
 
+  // Found even if it was deleted earlier (deleting it is refused now): it is
+  // switched back on, so the current owner always has a role to move to.
   const businessHeadRole = await Role.findOne({
     organization: req.user.organization,
-    slug: 'business-head',
-    isActive: true,
+    slug: BUSINESS_HEAD_SLUG,
   });
 
   if (!ownerRole || !businessHeadRole) {
     res.status(500);
     throw new Error('Required roles not found. Contact support.');
+  }
+  if (businessHeadRole.isActive === false) {
+    businessHeadRole.isActive = true;
+    await businessHeadRole.save();
   }
 
   // Transfer: new owner gets Owner role, current owner gets Business Head

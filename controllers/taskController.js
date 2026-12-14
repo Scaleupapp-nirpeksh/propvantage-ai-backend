@@ -1027,7 +1027,7 @@ const bulkAssign = asyncHandler(async (req, res) => {
 
   res.json({
     success: true,
-    message: `${result.modifiedCount} task(s) assigned to ${assignee.firstName} ${assignee.lastName}`,
+    message: `${result.modifiedCount} task${result.modifiedCount === 1 ? '' : 's'} assigned to ${assignee.firstName} ${assignee.lastName}`,
     data: { modifiedCount: result.modifiedCount },
   });
 });

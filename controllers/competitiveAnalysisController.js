@@ -4,7 +4,8 @@
 import asyncHandler from 'express-async-handler';
 import CompetitorProject from '../models/competitorProjectModel.js';
 import CompetitiveAnalysis from '../models/competitiveAnalysisModel.js';
-import DataProviderConfig from '../models/dataProviderConfigModel.js';
+import DataProviderConfig, { PROVIDER_NAMES } from '../models/dataProviderConfigModel.js';
+import { presentProviderConfig, buildProviderUpdate } from '../utils/providerSecrets.js';
 import { executeResearch } from '../services/aiResearchService.js';
 import { importCSV, exportCSV, generateCSVTemplate } from '../services/csvImportService.js';
 import {
@@ -16,6 +17,31 @@ import {
 import { generateAnalysis } from '../services/competitiveAIService.js';
 import { buildScorecard } from '../services/scorecardService.js';
 import { generateScorecardAnalysis } from '../services/scorecardAIService.js';
+import { serviceErrorResponse } from '../utils/serviceErrors.js';
+
+// ─── Failed AI jobs: plain answers ───────────────────────────
+// A background AI job that failed is answered in plain words: the person's own
+// mistakes (no such project, no location, no competitor data) with 404 / 400,
+// anything else as the AI being unavailable (503). The vendor's message and the
+// stack stay in the server log only.
+const AI_JOB_UNAVAILABLE = 'The AI could not finish this right now. Please try again in a few minutes.';
+export const jobFailureResponse = (err) => {
+  const msg = String(err?.message || '');
+  if (/^Project not found$/.test(msg)) {
+    return { status: 404, body: { success: false, message: 'We could not find this project.' } };
+  }
+  if (msg.startsWith('No competitor data found')) {
+    return { status: 404, body: { success: false, message: msg } };
+  }
+  if (msg.includes('must have location')) {
+    return { status: 400, body: { success: false, message: 'Add the project\'s city and area first, then try again.' } };
+  }
+  return serviceErrorResponse(err, { unavailableMessage: AI_JOB_UNAVAILABLE, assumeOutside: true });
+};
+const sendJobFailure = (res, job) => {
+  const failure = job.failure || jobFailureResponse(new Error(job.error || ''));
+  return res.status(failure.status).json(failure.body);
+};
 
 // ─── Background Job Tracker ──────────────────────────────────
 // In-memory map to track long-running AI jobs and prevent duplicates.
@@ -348,7 +374,8 @@ const getProviderConfigs = asyncHandler(async (req, res) => {
     organization: req.user.organization,
   }).sort({ providerName: 1 });
 
-  res.json({ success: true, data: configs });
+  // Keys and secrets never leave the server: only "set or not set" and the last 4.
+  res.json({ success: true, data: configs.map(presentProviderConfig) });
 });
 
 /**
@@ -357,27 +384,34 @@ const getProviderConfigs = asyncHandler(async (req, res) => {
  * @access  Private (competitive_analysis:manage_providers)
  */
 const updateProviderConfig = asyncHandler(async (req, res) => {
+  if (!PROVIDER_NAMES.includes(req.params.providerName)) {
+    res.status(404);
+    throw new Error('We do not know that source of competitor details.');
+  }
+  // Only known fields are taken from the body; keys are set one by one so
+  // sending one never wipes another.
+  const { $set, $unset } = buildProviderUpdate(req.body);
+  const update = {
+    $set: { ...$set, configuredBy: req.user._id },
+    $setOnInsert: {
+      organization: req.user.organization,
+      providerName: req.params.providerName,
+    },
+  };
+  if (Object.keys($unset).length) update.$unset = $unset;
+
   const config = await DataProviderConfig.findOneAndUpdate(
     {
       organization: req.user.organization,
       providerName: req.params.providerName,
     },
-    {
-      $set: {
-        ...req.body,
-        configuredBy: req.user._id,
-      },
-      $setOnInsert: {
-        organization: req.user.organization,
-        providerName: req.params.providerName,
-      },
-    },
+    update,
     { upsert: true, new: true, runValidators: true }
   );
 
   res.json({
     success: true,
-    data: config,
+    data: presentProviderConfig(config),
     message: `Provider "${req.params.providerName}" configuration updated`,
   });
 });
@@ -430,10 +464,8 @@ const triggerAIResearch = asyncHandler(async (req, res) => {
     }
 
     if (job.status === 'failed') {
-      const errMsg = job.error;
       activeJobs.delete(jobKey);
-      res.status(500);
-      throw new Error(errMsg);
+      return sendJobFailure(res, job);
     }
 
     // Still processing
@@ -466,7 +498,7 @@ const triggerAIResearch = asyncHandler(async (req, res) => {
       setTimeout(() => activeJobs.delete(jobKey), 5 * 60 * 1000);
     })
     .catch((err) => {
-      activeJobs.set(jobKey, { startedAt, status: 'failed', error: err.message });
+      activeJobs.set(jobKey, { startedAt, status: 'failed', failure: jobFailureResponse(err) });
       console.error(`[AI Research] Background job failed: ${jobKey}:`, err.message);
       // Auto-clear failed jobs after 5 minutes
       setTimeout(() => activeJobs.delete(jobKey), 5 * 60 * 1000);
@@ -508,10 +540,8 @@ const getResearchStatus = asyncHandler(async (req, res) => {
   }
 
   if (job.status === 'failed') {
-    const errMsg = job.error;
     activeJobs.delete(jobKey);
-    res.status(500);
-    throw new Error(errMsg);
+    return sendJobFailure(res, job);
   }
 
   res.status(202).json({
@@ -739,14 +769,8 @@ const getAnalysis = asyncHandler(async (req, res) => {
     }
 
     if (job.status === 'failed') {
-      const errMsg = job.error;
       activeJobs.delete(jobKey);
-      if (errMsg.includes('not found') || errMsg.includes('No competitor data')) {
-        res.status(404);
-      } else if (errMsg.includes('must have location')) {
-        res.status(400);
-      }
-      throw new Error(errMsg);
+      return sendJobFailure(res, job);
     }
 
     // Still processing
@@ -775,7 +799,7 @@ const getAnalysis = asyncHandler(async (req, res) => {
       setTimeout(() => activeJobs.delete(jobKey), 5 * 60 * 1000);
     })
     .catch((err) => {
-      activeJobs.set(jobKey, { startedAt, status: 'failed', error: err.message });
+      activeJobs.set(jobKey, { startedAt, status: 'failed', failure: jobFailureResponse(err) });
       console.error(`[Competitive AI] Background job failed: ${jobKey}:`, err.message);
       setTimeout(() => activeJobs.delete(jobKey), 5 * 60 * 1000);
     });
@@ -825,7 +849,7 @@ const refreshAnalysis = asyncHandler(async (req, res) => {
       setTimeout(() => activeJobs.delete(jobKey), 5 * 60 * 1000);
     })
     .catch((err) => {
-      activeJobs.set(jobKey, { startedAt, status: 'failed', error: err.message });
+      activeJobs.set(jobKey, { startedAt, status: 'failed', failure: jobFailureResponse(err) });
       console.error(`[Competitive AI] Refresh job failed: ${jobKey}:`, err.message);
       setTimeout(() => activeJobs.delete(jobKey), 5 * 60 * 1000);
     });
@@ -891,10 +915,8 @@ const getScorecardAnalysis = asyncHandler(async (req, res) => {
     }
 
     if (job.status === 'failed') {
-      const errMsg = job.error;
       activeJobs.delete(jobKey);
-      if (errMsg && errMsg.includes('not found')) res.status(404);
-      throw new Error(errMsg);
+      return sendJobFailure(res, job);
     }
 
     return res.status(202).json({
@@ -916,7 +938,7 @@ const getScorecardAnalysis = asyncHandler(async (req, res) => {
       setTimeout(() => activeJobs.delete(jobKey), 5 * 60 * 1000);
     })
     .catch((err) => {
-      activeJobs.set(jobKey, { startedAt, status: 'failed', error: err.message });
+      activeJobs.set(jobKey, { startedAt, status: 'failed', failure: jobFailureResponse(err) });
       console.error(`[Scorecard AI] Background job failed: ${jobKey}:`, err.message);
       setTimeout(() => activeJobs.delete(jobKey), 5 * 60 * 1000);
     });

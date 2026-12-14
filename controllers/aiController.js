@@ -4,6 +4,7 @@
 import asyncHandler from 'express-async-handler';
 import Lead from '../models/leadModel.js';
 import { getSalesInsightsForLead } from '../services/openAIService.js';
+import { sendServiceError } from '../utils/serviceErrors.js';
 
 /**
  * @desc    Generate sales insights for a specific lead
@@ -22,8 +23,14 @@ const generateLeadInsights = asyncHandler(async (req, res) => {
     throw new Error('Lead not found');
   }
 
-  // 2. Call the OpenAI service to get insights
-  const insights = await getSalesInsightsForLead(lead);
+  // 2. Call the OpenAI service to get insights. The service does little
+  // besides the AI call, so a failure means the AI is not available: 503.
+  let insights;
+  try {
+    insights = await getSalesInsightsForLead(lead);
+  } catch (err) {
+    return sendServiceError(res, err, { assumeOutside: true }, 'leadInsights');
+  }
 
   // 3. Send the AI-generated insights back to the client
   res.json({

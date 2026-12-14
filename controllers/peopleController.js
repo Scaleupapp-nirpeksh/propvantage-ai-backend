@@ -33,7 +33,7 @@ import {
 } from '../services/people/dashboardService.js';
 import { detectFlags }         from '../services/people/redFlagService.js';
 import { getOrSeedTarget, setTarget as setTargetSvc } from '../services/people/targetService.js';
-import { isOwnerLevel, getSubtree } from '../services/people/hierarchyService.js';
+import { isOwnerLevel, getSubtree, canViewCompany } from '../services/people/hierarchyService.js';
 import { resolveWindow }       from '../services/people/performanceSignalsService.js';
 import MoraleSummary           from '../models/moraleSummaryModel.js';
 import User                    from '../models/userModel.js';
@@ -127,7 +127,7 @@ export const getTeam = asyncHandler(async (req, res) => {
   const subtree = await getSubtree(req.user);
   if (subtree.scope === 'self') {
     res.status(403);
-    throw new Error('Team dashboard is only available to Heads and the Owner');
+    throw new Error('Team performance is only for heads and the owner.');
   }
   const range = parseRange(req.query);
   const data  = await getTeamDashboard(req.user, range);
@@ -140,9 +140,10 @@ export const getTeam = asyncHandler(async (req, res) => {
  * @access  Owner
  */
 export const getOrg = asyncHandler(async (req, res) => {
-  if (!isOwnerLevel(req.user)) {
+  // Gated by permission and role level, not by the role's name.
+  if (!canViewCompany(req.user)) {
     res.status(403);
-    throw new Error('Only the org owner may view the org dashboard');
+    throw new Error('Only the company owner and the Business Head can see company performance.');
   }
   const range = parseRange(req.query);
   const data  = await getOrgDashboard(req.user, range);

@@ -42,4 +42,23 @@ const verifyCsrfOrigin = (req, res, next) => {
   next();
 };
 
-export { verifyCsrfOrigin };
+/**
+ * For signed-in endpoints (protect reads only the Authorization header).
+ * A request that carries a Bearer token and no cookie cannot be forged by
+ * another website: a browser never adds an Authorization header on its own,
+ * and with no cookie there is nothing ambient to ride on. That is how the
+ * phone apps call (Bearer token, X-Client-Platform, no Origin header), so such
+ * a request passes. Anything with a cookie still gets the Origin check.
+ */
+const isBearerWithoutCookie = (req) => {
+  const auth = req.get('Authorization') || '';
+  const cookie = req.get('Cookie');
+  return /^Bearer\s+\S+/.test(auth) && !cookie;
+};
+
+const verifyCsrfOriginUnlessBearer = (req, res, next) => {
+  if (isBearerWithoutCookie(req)) return next();
+  return verifyCsrfOrigin(req, res, next);
+};
+
+export { verifyCsrfOrigin, verifyCsrfOriginUnlessBearer, isBearerWithoutCookie };

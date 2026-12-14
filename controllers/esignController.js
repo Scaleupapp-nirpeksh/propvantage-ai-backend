@@ -21,14 +21,24 @@ import { getProvider } from '../services/esign/providers/index.js';
 import { smsAvailable } from '../services/esign/esignSms.js';
 import { DEFAULT_EXPIRY_DAYS, MIN_EXPIRY_DAYS, MAX_EXPIRY_DAYS } from '../services/esign/esignTokens.js';
 import { inspectPdf, PdfProblem } from '../services/esign/esignPdf.js';
+import { isOutsideServiceError, STORAGE_UNAVAILABLE_MESSAGE } from '../utils/serviceErrors.js';
 
-/** Plain-language errors go back as they are; anything else is a server fault. */
-export const replyError = (res, err) => {
+/**
+ * Plain-language errors go back as they are. An outside service that cannot be
+ * reached (file storage, the signing provider) answers 503 in plain words.
+ * Anything else is a server fault (the error handler answers in plain words).
+ */
+export const replyError = (res, err, unavailableMessage = SERVICE_UNAVAILABLE_MESSAGE) => {
   if (err instanceof SignError || err instanceof SourceProblem || err instanceof PdfProblem) {
     return res.status(err.status || 400).json({ success: false, message: err.message, code: err.code || '' });
   }
+  if (isOutsideServiceError(err)) {
+    console.error('[esign] outside service failed:', err?.stack || err?.message || err);
+    return res.status(503).json({ success: false, message: unavailableMessage, code: 'SERVICE_UNAVAILABLE' });
+  }
   throw err;
 };
+const SERVICE_UNAVAILABLE_MESSAGE = 'A service we rely on is not available right now. Please try again in a few minutes.';
 
 const orgTypeOf = async (req) => {
   if (req.esignOrgType) return req.esignOrgType;
@@ -134,7 +144,8 @@ export const createRequest = asyncHandler(async (req, res) => {
     });
     res.status(201).json({ success: true, data: presentRequest(r, { detail: true }) });
   } catch (err) {
-    replyError(res, err);
+    // Saving the document needs file storage: when it is unreachable, say so plainly.
+    replyError(res, err, STORAGE_UNAVAILABLE_MESSAGE);
   }
 });
 

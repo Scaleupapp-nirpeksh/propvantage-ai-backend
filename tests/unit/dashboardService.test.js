@@ -39,6 +39,8 @@ jest.unstable_mockModule('../../services/people/hierarchyService.js', () => ({
   getSubtree:          mockGetSubtree,
   getTeam:             mockGetTeam,
   isOwnerLevel:        mockIsOwner,
+  // Company performance access follows the owner-level mock in these tests.
+  canViewCompany:      (...a) => mockIsOwner(...a),
   getManagerChain:     jest.fn().mockResolvedValue([]),
   DEPARTMENT_BY_ROLE:  {},
   HEAD_ROLE_BY_DEPARTMENT: {
@@ -397,6 +399,19 @@ describe('getOrgDashboard', () => {
     mockTeamMedians.mockResolvedValue(SAMPLE_MEDIANS);
   });
 
+  test('company roll-up counts every active person, even with no heads or reporting lines', async () => {
+    // No head users; three active people in the company.
+    mockUserFind
+      .mockReturnValueOnce({ lean: jest.fn().mockResolvedValue([]) })
+      .mockReturnValueOnce({ lean: jest.fn().mockResolvedValue([salesHead, teamMemberDoc, nonHeadMember]) });
+    const result = await getOrgDashboard(OWNER, RANGE);
+    expect(result.heads).toHaveLength(0);
+    expect(result.members).toHaveLength(3);
+    expect(result.orgRollup.salesCount).toBe(SAMPLE_METRICS.salesCount * 3);
+    expect(result.orgRollup.leadsWorked).toBe(SAMPLE_METRICS.leadsWorked * 3);
+    expect(result.orgRollup.conversionRate).toBe(SAMPLE_MEDIANS.conversionRate);
+  });
+
   test('throws 403 for a non-owner', async () => {
     mockIsOwner.mockReturnValue(false);
     const err = await getOrgDashboard(HEAD, RANGE).catch((e) => e);
@@ -485,10 +500,10 @@ describe('getOrgDashboard', () => {
     expect(callArgs.role.$in).not.toContain('Sales Executive');
   });
 
-  test('orgRollup is present and sums additive teamRollup metrics across heads', async () => {
+  test('orgRollup is present and sums additive metrics over every active person', async () => {
     const result = await getOrgDashboard(OWNER, RANGE);
     expect(result.orgRollup).toBeDefined();
-    // orgRollup.salesValue should equal the salesValue from the one head's teamRollup
+    // One active person (the head) with the same sample metrics as the head's team
     expect(result.orgRollup.salesValue).toBe(result.heads[0].teamRollup.salesValue);
   });
 
