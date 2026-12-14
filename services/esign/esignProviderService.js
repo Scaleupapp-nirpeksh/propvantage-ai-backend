@@ -18,6 +18,7 @@
 // nothing here logs them.
 
 import EsignProviderConnection from '../../models/esignProviderConnectionModel.js';
+import { publicHost } from '../../utils/publicBase.js';
 import EsignRequest from '../../models/esignRequestModel.js';
 import EsignInboundRecord from '../../models/esignInboundRecordModel.js';
 import { encrypt, decrypt } from '../../utils/encryption.js';
@@ -31,8 +32,7 @@ import { SignError } from './esignService.js';
 
 export const MAX_CALLBACK_BYTES = 1024 * 1024; // 1 MB
 
-export const callbackBase = () =>
-  (process.env.PUBLIC_API_BASE_URL || 'https://api.prop-vantage.com').trim().replace(/\/+$/, '');
+export const callbackBase = () => publicHost();
 
 export const callbackUrlFor = (token) => `${callbackBase()}/api/public/esign/callback/${token}`;
 

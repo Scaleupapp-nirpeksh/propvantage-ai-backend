@@ -5,6 +5,7 @@
 // and "add this one item to my calendar".
 
 import mongoose from 'mongoose';
+import { publicHost } from '../../utils/publicBase.js';
 import User from '../../models/userModel.js';
 import ProjectAssignment from '../../models/projectAssignmentModel.js';
 import Lead from '../../models/leadModel.js';
@@ -44,10 +45,7 @@ export const appBaseUrl = () =>
     .replace(/\/+$/, '');
 
 /** Where this server is reached from outside, for the calendar link itself. */
-export const publicApiBaseUrl = () =>
-  (process.env.CALENDAR_PUBLIC_BASE_URL || process.env.PUBLIC_API_BASE_URL || 'https://api.prop-vantage.com')
-    .trim()
-    .replace(/\/+$/, '');
+export const publicApiBaseUrl = () => publicHost(process.env.CALENDAR_PUBLIC_BASE_URL);
 
 /** The signed-in person, from what middleware/authMiddleware.js put on req. */
 export const viewerFromRequest = (req) => ({

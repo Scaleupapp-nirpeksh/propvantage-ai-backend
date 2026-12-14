@@ -8,6 +8,7 @@
 //     other apps when the message is written (those are not a person opening).
 
 import crypto from 'crypto';
+import { publicHost } from '../../utils/publicBase.js';
 import ShareLink from '../../models/shareLinkModel.js';
 import Interaction from '../../models/interactionModel.js';
 import { encrypt, decrypt } from '../../utils/encryption.js';
@@ -24,11 +25,7 @@ export const newToken = () => crypto.randomBytes(TOKEN_BYTES).toString('base64ur
 export const hashToken = (token) => crypto.createHash('sha256').update(String(token)).digest('hex');
 export const isWellFormedToken = (token) => TOKEN_PATTERN.test(String(token || ''));
 
-export const publicBaseUrl = () =>
-  (process.env.SHARE_LINK_BASE_URL
-    || process.env.PUBLIC_API_BASE_URL
-    || process.env.VOICE_PUBLIC_BASE_URL
-    || 'https://api.prop-vantage.com').replace(/\/+$/, '');
+export const publicBaseUrl = () => publicHost(process.env.SHARE_LINK_BASE_URL, process.env.PUBLIC_API_BASE_URL, process.env.VOICE_PUBLIC_BASE_URL);
 
 export const shareUrl = (token) => `${publicBaseUrl()}/api/public/doc/${token}`;
 

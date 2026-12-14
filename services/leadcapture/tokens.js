@@ -7,6 +7,7 @@
 // is 58 characters, inside the 64 an email local part may have.
 
 import crypto from 'crypto';
+import { publicApiRoot } from '../../utils/publicBase.js';
 
 const ALPHABET = 'abcdefghijklmnopqrstuvwxyz234567';
 export const TOKEN_LENGTH = 52; // ceil(256 / 5)
@@ -49,9 +50,8 @@ export function sameSecret(a, b) {
 export const newGoogleKey = () => `pv-${base32(crypto.randomBytes(15))}`;
 
 /** Base of the public server address, e.g. https://api.prop-vantage.com/api */
-export const publicApiBase = () =>
-  String(process.env.LEAD_CAPTURE_PUBLIC_BASE_URL || process.env.PUBLIC_API_BASE_URL || 'https://api.prop-vantage.com/api')
-    .replace(/\/+$/, '');
+// Works whether PUBLIC_API_BASE_URL is set with or without "/api" (utils/publicBase.js).
+export const publicApiBase = () => publicApiRoot(process.env.LEAD_CAPTURE_PUBLIC_BASE_URL);
 
 /** The domain inbound email already arrives on (the support helpdesk domain). */
 export const emailDomain = () =>

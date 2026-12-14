@@ -48,10 +48,14 @@ const registerLimiter = rateLimit({
   legacyHeaders: false,
 });
 
-// Rate limiter for token refresh — 30 per 15 minutes per IP
+// Rate limiter for token refresh — 30 FAILED attempts per 15 minutes per IP.
+// Successful refreshes are not counted: a whole office behind one internet
+// connection refreshes many times an hour (every app start, every website tab),
+// and counting those locked everyone out with "Too many refresh attempts".
 const refreshLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 30,
+  skipSuccessfulRequests: true,
   message: {
     message: 'Too many refresh attempts. Please try again later.',
   },
