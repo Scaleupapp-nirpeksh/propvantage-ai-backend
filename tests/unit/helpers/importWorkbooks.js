@@ -41,3 +41,32 @@ export async function stackingWorkbook() {
   ws.getCell('B9').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF00FF00' } }; // floor 1, unit 1 → committed
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
+
+/**
+ * The PropVantage intake template: row 1 headers, row 2 hints, data from row 3 — written the way
+ * people really fill it in ("Residential", "Under construction", "Walk-in", "Website").
+ */
+export async function templateWorkbook({ project = {}, leads, interactions, bookings } = {}) {
+  const wb = new ExcelJS.Workbook();
+  const sheet = (name, headers, rows) => { const ws = wb.addWorksheet(name); ws.addRow(headers); ws.addRow(headers.map(() => 'hint')); rows.forEach((r) => ws.addRow(r)); };
+  sheet('Projects', ['Project name *', 'Type *', 'Status *', 'City *', 'Area / locality *', 'State'],
+    [[project.name || 'Beta Gardens', project.type || 'Residential', project.status || 'Under construction', 'Pune', 'Baner', 'Maharashtra']]);
+  sheet('Towers', ['Tower name *', 'Tower code *', 'Total floors *', 'Units per floor *'], [['Tower B', 'B', 2, 2]]);
+  sheet('Units', ['Unit number *', 'Tower code', 'Configuration *', 'Floor *', 'Status *', 'Carpet area', 'Base price', 'Facing'],
+    [['B-101', 'B', '2BHK', 1, 'Available', 650, 6500000, 'north east'], ['B-102', 'B', '2BHK', 1, 'Unsold', 650, 6600000, 'NW'], ['B-201', 'B', '3BHK', 2, 'Sold', 900, 9200000, 'Sea view']]);
+  sheet('Leads', ['First name *', 'Last name', 'Mobile', 'Email', 'Status *', 'Source', 'Source detail'], leads || [
+    ['Gopal', 'Testkar', '9800000401', 'gopal.testkar@example.com', 'New', 'Walk-in', ''],
+    ['Meena', 'Sampleton', '9800000402', 'meena.sampleton@example.com', 'Hot', 'Website', ''],
+    ['Ravi', 'Fictional', '9800000403', '', 'site visit done', 'CP', ''],
+    ['Tara', 'Madeup', '9800000404', '', 'Not interested', 'Zebra crossing', 'met at a stall'],
+  ]);
+  sheet('Interactions', ['Lead mobile *', 'Date *', 'Type *', 'Direction', 'Summary *'], interactions || [
+    ['9800000401', '2026-11-01', 'Phone call', 'Incoming', 'Asked for the price list'],
+    ['9800000402', '2026-11-02', 'site visit', 'in', 'Saw the sample flat'],
+    ['9800000403', '2026-11-03', 'Fax', 'sideways', 'Sent the brochure'],
+  ]);
+  sheet('Bookings', ['Booking ID *', 'Unit number *', 'Buyer mobile *', 'Booking date *', 'Status *', 'Agreement value *'], bookings || [
+    ['BG-B1', 'B-201', '9800000402', '2026-11-20', 'agreement done', 9200000],
+  ]);
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}

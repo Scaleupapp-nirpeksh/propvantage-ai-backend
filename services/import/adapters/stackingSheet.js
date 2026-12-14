@@ -9,6 +9,7 @@
 import { emptyCanonical, issueCollector, TeamRegistry, BrokerRegistry, LeadRegistry, sha } from '../canonical.js';
 import { columnIndex } from '../workbook.js';
 import * as N from '../normalize.js';
+import { facing as facingOf } from '../vocab.js';
 
 export const FORMAT = 'stacking_sheet';
 
@@ -30,11 +31,10 @@ function parseGrid(sheet, out, issue) {
   const waitCell = sheet.findAll(/^waitlist$/i).find((c) => c.r === floorCell.r);
   const cols = unitCells.sort((a, b) => a.c - b.c).map((u, i) => ({
     col: u.c, n: i + 1,
-    facing: N.titleCase(sheet.get(u.r - 1, u.c)),
+    facing: facingOf(sheet.get(u.r - 1, u.c)).value, // "North East", "NE", "north-east" → North-East
     config: N.text(sheet.get(u.r + 2, u.c)) || N.text(sheet.get(u.r + 1, u.c)),
     clientCol: clientCells.length > 1 ? (i === 0 ? clientCells[0].c : clientCells[clientCells.length - 1].c) : (clientCells[0]?.c || null),
   }));
-  const FACINGS = ['North', 'South', 'East', 'West', 'North-East', 'North-West', 'South-East', 'South-West'];
   const floors = new Set(); const units = [];
   for (let r = floorCell.r + 1; r <= sheet.rowCount; r += 1) {
     const fl = sheet.get(r, floorCell.c);
@@ -49,7 +49,7 @@ function parseGrid(sheet, out, issue) {
       const holder = uc.clientCol ? N.text(sheet.get(r, uc.clientCol)) : '';
       units.push({
         key, origin: 'stacking', towerCode: code, unitNumber: key, floor, type: uc.config || 'Apartment', typology: (uc.config.match(/\d+/) || [''])[0], bedrooms: Number((uc.config.match(/\d+/) || [0])[0]) || null,
-        areaSqft: v, facing: FACINGS.includes(uc.facing) ? uc.facing : '', heightMeters: hmCell ? N.num(sheet.get(r, hmCell.c)) : null,
+        areaSqft: v, facing: uc.facing, heightMeters: hmCell ? N.num(sheet.get(r, hmCell.c)) : null,
         status: fill === GREEN || fill === YELLOW ? 'blocked' : 'available',
         remarks: fill === GREEN ? `Marked "cheque received" on the stacking sheet${holder ? ` (${N.personName(holder).full})` : ''}` : fill === YELLOW ? 'Marked "clarity awaited" on the stacking sheet' : '',
         waitlist: wait ? [{ name: wait, note: 'Waitlisted for this floor' }] : [], areaBreakdown: {}, parkingSplit: {}, pricing: {},

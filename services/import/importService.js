@@ -70,7 +70,11 @@ export async function runImport({ files, mode, options = {}, organizationId, act
       await ImportBatch.updateOne({ _id: batch._id }, { $set: { ...fields, finishedAt: new Date(), durationMs: Date.now() - startedAt, status, progress: { stage: 'Done', done: 1, total: 1 } } });
     } catch (err) {
       console.error('❌ [import] failed:', err.message);
-      await ImportBatch.updateOne({ _id: batch._id }, { $set: { status: 'failed', error: String(err.message || err).slice(0, 500), finishedAt: new Date(), durationMs: Date.now() - startedAt } }).catch(() => {});
+      // The person sees plain words; the technical detail stays in the server log.
+      const error = mode === 'commit'
+        ? 'Something went wrong while bringing the data in. Anything already added is kept and will not be added twice — run the import again, and contact support if it keeps happening.'
+        : 'Something went wrong while checking these files. Nothing was added — try the check again, and contact support if it keeps happening.';
+      await ImportBatch.updateOne({ _id: batch._id }, { $set: { status: 'failed', error, finishedAt: new Date(), durationMs: Date.now() - startedAt } }).catch(() => {});
     }
   };
 
