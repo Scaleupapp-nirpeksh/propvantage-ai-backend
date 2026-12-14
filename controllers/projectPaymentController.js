@@ -4,6 +4,7 @@
 import asyncHandler from 'express-async-handler';
 import Project from '../models/projectModel.js';
 import mongoose from 'mongoose';
+import { numberOr } from '../utils/numberOr.js';
 
 /**
  * @desc    Get payment configuration for a project
@@ -182,8 +183,9 @@ const createPaymentPlanTemplate = asyncHandler(async (req, res) => {
     planType,
     installments,
     totalPercentage: 100,
-    gracePeriodDays: gracePeriodDays || 7,
-    lateFeeRate: lateFeeRate || 0,
+    // A grace period of 0 days (or a 0% late fee) is a real choice: keep it.
+    gracePeriodDays: numberOr(gracePeriodDays, 7),
+    lateFeeRate: numberOr(lateFeeRate, 0),
     isActive: true
   };
 

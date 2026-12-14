@@ -39,6 +39,7 @@ import {
   roundMoney,
 } from '../utils/commissionMoney.js';
 import { cpInvoiceView, developerInvoiceView } from '../utils/commissionInvoiceView.js';
+import { inr } from '../utils/inr.js';
 import {
   findRecordForInvoice,
   assertInvoicePaymentFitsRecord,
@@ -46,6 +47,22 @@ import {
 } from './commissionPaymentService.js';
 
 // ─── Helpers ───────────────────────────────────────────────────────────
+
+/**
+ * Where the developer approves and pays channel partner invoices on the
+ * website: Commission → "Invoices" tab (there is no page per invoice).
+ */
+export const DEVELOPER_COMMISSION_INVOICES_URL = '/channel-partners/commission-records?tab=bills';
+
+/** The "New commission invoice" notification for the developer's approvers. Pure. */
+export const buildInvoiceSubmittedNotification = (inv) => ({
+  type: 'commission_invoice_submitted',
+  title: `New commission invoice ${inv.invoiceNumber}`,
+  message: `A channel partner sent an invoice for ${inr(inv.netPayable)} (the amount to pay, after TDS).`,
+  actionUrl: DEVELOPER_COMMISSION_INVOICES_URL,
+  relatedEntity: { entityType: 'CommissionInvoice', entityId: inv._id, displayLabel: inv.invoiceNumber },
+  priority: 'medium',
+});
 
 const httpError = (status, message) => {
   const err = new Error(message);
@@ -456,12 +473,7 @@ export async function submit(invoiceId, user) {
     await notifyUsersWithPermission({
       organizationId: inv.developerOrg,
       permission: 'commission_invoices:approve',
-      type: 'commission_invoice_submitted',
-      title: `New commission invoice ${inv.invoiceNumber}`,
-      message: `A channel partner submitted an invoice for ${inv.currency} ${inv.netPayable.toLocaleString('en-IN')} (net payable).`,
-      actionUrl: `/leads/${inv.lead}`,
-      relatedEntity: { entityType: 'CommissionInvoice', entityId: inv._id, displayLabel: inv.invoiceNumber },
-      priority: 'medium',
+      ...buildInvoiceSubmittedNotification(inv),
       actor: user._id,
     });
   } catch (err) {
@@ -527,9 +539,9 @@ export async function decide(invoiceId, action, decisionNote, user, opts = {}) {
       type: action === 'approve' ? 'commission_invoice_approved' : 'commission_invoice_rejected',
       title: `Invoice ${inv.invoiceNumber} ${action === 'approve' ? 'approved' : 'rejected'}`,
       message: action === 'approve'
-        ? `Your invoice for ${inv.currency} ${inv.netPayable.toLocaleString('en-IN')} was approved.`
+        ? `Your invoice for ${inr(inv.netPayable)} was approved.`
         : `Your invoice was rejected: ${inv.decisionNote || 'no reason given'}.`,
-      actionUrl: `/partner/prospects/${inv.prospect || ''}`,
+      actionUrl: inv.prospect ? `/partner/prospects/${inv.prospect}` : '/partner/commission',
       relatedEntity: { entityType: 'CommissionInvoice', entityId: inv._id, displayLabel: inv.invoiceNumber },
       priority: action === 'reject' ? 'high' : 'medium',
       actor: user._id,

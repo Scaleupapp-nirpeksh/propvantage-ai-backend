@@ -35,6 +35,7 @@ import { analyseStatement, MAPPING_FIELDS } from './parseStatement.js';
 import { bankList, bankByCode } from './banks.js';
 import { referencesOf, nameSegmentsOf, payerKeyOf, maskNarration, normRef, compact } from './narration.js';
 import { buildIndex, matchCredit, explainChoice, unitForms, unitTokens, rupees, prettyDay } from './match.js';
+import { newTransactionNumber } from '../../utils/transactionNumber.js';
 
 export const UNDO_NOTE = 'Recorded payments cannot be undone from here. To correct one, open it in Payments — payments have their own rules for changes and reversals.';
 export const MAX_CREDITS = 5000;
@@ -62,8 +63,19 @@ const leadName = (l) => (l ? `${l.firstName || ''} ${l.lastName || ''}`.trim() :
 const accessSet = (access) => (access === null || access === undefined ? null : new Set(access.map(String)));
 const canSee = (set, projectId) => !set || (projectId && set.has(String(projectId)));
 
-/** The receipt number a deposit gets. Unique in the database, so it can only be recorded once. */
+/**
+ * The key a deposit's payment carries (PaymentTransaction.sourceKey). Unique in
+ * the database, so a deposit can only be recorded once. The payment's receipt
+ * number is the normal one (utils/transactionNumber.js), like any payment
+ * recorded by hand; payments recorded before this change carry the key as
+ * their receipt number, so both are looked up.
+ */
 export const receiptNumberFor = (fingerprint) => `BS-${String(fingerprint).slice(0, 24).toUpperCase()}`;
+const bySourceKey = (keys) => {
+  const list = Array.isArray(keys) ? keys : [keys];
+  return { $or: [{ sourceKey: { $in: list } }, { transactionNumber: { $in: list } }] };
+};
+const sourceKeyOf = (txn) => txn?.sourceKey || txn?.transactionNumber;
 
 /** Same deposit (in any statement of this organization) → same fingerprint. */
 export const fingerprintOf = (organization, tx, occurrence = 0) => crypto.createHash('sha256').update([
@@ -436,13 +448,13 @@ export async function uploadStatement({ organization, user, file, bankCode, mapp
     paymentsByReference(organization, prepared.flatMap((p) => p.credit.references), access, { from: new Date(from.getTime() - 55 * DAY_MS), to }),
     BankStatementLine.find({ organization, fingerprint: { $in: fingerprints }, state: { $in: ['recorded', 'not_buyer'] } })
       .select('fingerprint state note handledBy createdAt').lean(),
-    PaymentTransaction.find({ transactionNumber: { $in: fingerprints.map(receiptNumberFor) } })
-      .select('transactionNumber amount paymentDate customer project').populate('customer', 'firstName lastName').lean(),
+    PaymentTransaction.find(bySourceKey(fingerprints.map(receiptNumberFor)))
+      .select('transactionNumber sourceKey amount paymentDate customer project').populate('customer', 'firstName lastName').lean(),
     BankPayerLink.find({ organization, payerKey: { $in: prepared.map((p) => p.credit.payerKey).filter(Boolean) } }).select('payerKey lead').lean(),
   ]);
 
   const set = accessSet(access);
-  const receiptByNumber = new Map(ownReceipts.map((r) => [r.transactionNumber, r]));
+  const receiptByNumber = new Map(ownReceipts.map((r) => [sourceKeyOf(r), r]));
   const setAsideBefore = new Map(earlierLines.filter((l) => l.state === 'not_buyer').map((l) => [l.fingerprint, l]));
   const index = buildIndex(bookings);
   const ctx = {
@@ -803,7 +815,7 @@ export async function confirmLine({ organization, statementId, lineId, user, acc
     else allocations = await suggestedSplit(match?.allocation, plan);
 
     // Already there? (recorded from this deposit before, or typed in by hand since the upload)
-    let transaction = await PaymentTransaction.findOne({ transactionNumber: receiptNumber });
+    let transaction = await PaymentTransaction.findOne(bySourceKey(receiptNumber));
     if (!transaction) {
       const since = await recordedSince(organization, line);
       if (since) {
@@ -825,7 +837,8 @@ export async function confirmLine({ organization, statementId, lineId, user, acc
         paymentPlan: plan._id,
         customer: plan.customer,
         amount: line.amount,
-        transactionNumber: receiptNumber,
+        transactionNumber: newTransactionNumber(),
+        sourceKey: receiptNumber,
         paymentDate: line.valueDate || line.date,
         paymentMethod: 'bank_transfer',
         paymentMethodDetails: line.reference ? { referenceNumber: line.reference } : undefined,
@@ -867,7 +880,7 @@ export async function confirmLine({ organization, statementId, lineId, user, acc
   } catch (raw) {
     // Two confirms at once: the database refused the second receipt. The first one won.
     if (/E11000|duplicate key/i.test(raw?.message || '')) {
-      const transaction = await PaymentTransaction.findOne({ transactionNumber: receiptNumber });
+      const transaction = await PaymentTransaction.findOne(bySourceKey(receiptNumber));
       if (transaction) {
         await release({ state: 'recorded', transaction: transaction._id, transactionNumber: transaction.transactionNumber, recordedBy: transaction.recordedBy, recordedAt: transaction.createdAt || new Date(), message: 'Recorded.' });
         await refreshSummary(statement._id);

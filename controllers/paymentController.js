@@ -17,6 +17,13 @@ import {
   getPaymentSummary,
   getOverduePaymentsReport
 } from '../services/paymentService.js';
+import { applyCurrentStatus } from '../services/payments/installmentStatus.js';
+import {
+  findRecentDuplicatePayment,
+  duplicatePaymentMessage,
+  wantsDuplicate,
+} from '../services/payments/duplicatePayment.js';
+import { newTransactionNumber } from '../utils/transactionNumber.js';
 
 /**
  * @desc    Create a new payment plan for a sale
@@ -198,18 +205,13 @@ const getInstallments = asyncHandler(async (req, res) => {
 
   verifyProjectAccess(req, res, paymentPlan.project);
 
-  // Build query filters
-  const filters = { paymentPlan: planId };
-  
-  if (status) {
-    filters.status = status;
-  }
-  
-  if (overdue === 'true') {
-    filters.status = 'overdue';
-  }
-
-  const installments = await Installment.getInstallmentsWithDetails(filters);
+  // Every instalment of the plan, each with its status as of today (the stored
+  // one can be days old), then the status filter on that current status.
+  const all = applyCurrentStatus(
+    await Installment.getInstallmentsWithDetails({ paymentPlan: paymentPlan._id })
+  );
+  const wanted = overdue === 'true' ? 'overdue' : (typeof status === 'string' && status ? status : null);
+  const installments = wanted ? all.filter((i) => i.status === wanted) : all;
 
   res.json({
     success: true,
@@ -391,18 +393,43 @@ const recordPayment = asyncHandler(async (req, res) => {
     ? { referenceNumber: paymentReference }
     : undefined);
 
-  const generateTransactionNumber = () => {
-    const timestamp = Date.now().toString();
-    const random = Math.random().toString(36).substring(2, 8).toUpperCase();
-    return `TXN${timestamp}${random}`;
-  };
+  // ── The same payment recorded twice? ─────────────────────────────────
+  // Same plan + amount + method + reference (or, with no reference, the same
+  // amount on the same day) recorded in the last 10 minutes → 409, unless the
+  // caller confirms with `allowDuplicate: true`.
+  if (!wantsDuplicate(req.body)) {
+    const earlier = await findRecentDuplicatePayment(PaymentTransaction, {
+      organization: req.user.organization,
+      paymentPlan: paymentPlanId,
+      amount,
+      paymentMethod,
+      paymentDate,
+      paymentMethodDetails: resolvedMethodDetails,
+    });
+    if (earlier) {
+      return res.status(409).json({
+        success: false,
+        code: 'POSSIBLE_DUPLICATE_PAYMENT',
+        message: duplicatePaymentMessage(earlier),
+        duplicateOf: {
+          _id: earlier._id,
+          transactionNumber: earlier.transactionNumber,
+          amount: earlier.amount,
+          paymentDate: earlier.paymentDate,
+          paymentMethod: earlier.paymentMethod,
+          recordedAt: earlier.createdAt,
+        },
+      });
+    }
+  }
+
   const paymentData = {
     organization: req.user.organization,
     project: paymentPlan.project,
     paymentPlan: paymentPlanId,
     customer: paymentPlan.customer,
     amount,
-    transactionNumber: generateTransactionNumber(),
+    transactionNumber: newTransactionNumber(),
     paymentDate: new Date(paymentDate),
     paymentMethod,
     paymentMethodDetails: resolvedMethodDetails,

@@ -30,12 +30,39 @@ export async function migrateSaleUnitIndex() {
   return 'migrated';
 }
 
+/**
+ * Invoices: `invoiceNumber` used to be unique across the whole database, but
+ * numbers restart for every organization (INV-<year>-000001), so the second
+ * organization's first invoice of a year was refused. It is now unique per
+ * organization only (`organization_1_invoiceNumber_1`). Drop the legacy
+ * `invoiceNumber_1` unique index — once the per-organization one exists.
+ */
+export async function migrateInvoiceNumberIndex() {
+  const Invoice = mongoose.models.Invoice;
+  if (!Invoice) return 'no-model';
+  let indexes;
+  try { indexes = await Invoice.collection.indexes(); } catch (err) { if (err.codeName === 'NamespaceNotFound' || err.code === 26) return 'no-collection'; throw err; }
+  const legacy = indexes.find((i) => i.name === 'invoiceNumber_1' && i.unique);
+  if (!legacy) return 'already-migrated';
+  if (!indexes.some((i) => i.name === 'organization_1_invoiceNumber_1')) {
+    await Invoice.collection.createIndex({ organization: 1, invoiceNumber: 1 }, { unique: true });
+  }
+  await Invoice.collection.dropIndex('invoiceNumber_1');
+  return 'migrated';
+}
+
 export async function ensureIndexes() {
   try {
     const r = await migrateSaleUnitIndex();
     if (r === 'migrated') console.log('🔧 [indexes] sales.unit_1 (legacy unique) replaced by unit_active_unique (partial)');
   } catch (err) {
     console.warn('⚠️ [indexes] sale index migration skipped:', err.message);
+  }
+  try {
+    const r = await migrateInvoiceNumberIndex();
+    if (r === 'migrated') console.log('🔧 [indexes] invoices.invoiceNumber_1 (unique across all organizations) dropped; numbers are unique per organization');
+  } catch (err) {
+    console.warn('⚠️ [indexes] invoice index migration skipped:', err.message);
   }
 }
 

@@ -6,6 +6,7 @@
 import mongoose from 'mongoose';
 import encryptionPlugin from '../utils/encryptionPlugin.js';
 import { derivePriorityFromTimeline } from '../utils/leadPriority.js';
+import { leadNeedsScoreRecalculation } from '../utils/leadScoreFreshness.js';
 
 const leadSchema = new mongoose.Schema(
   {
@@ -548,6 +549,11 @@ leadSchema.virtual('engagementLevel').get(function() {
 // score. Called by the pre-save hook so every .save() keeps priority in sync.
 leadSchema.methods.updatePriority = function() {
   this.priority = derivePriorityFromTimeline(this.requirements?.timeline);
+};
+
+// Does the score need working out again? (GET /api/leads/:id/score reports it.)
+leadSchema.methods.needsScoreRecalculation = function(now = new Date()) {
+  return leadNeedsScoreRecalculation(this, now);
 };
 
 // NEW: Get score trend (requires score history - future implementation)

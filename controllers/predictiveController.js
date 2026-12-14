@@ -4,6 +4,9 @@
 // Location: controllers/predictiveController.js
 
 import asyncHandler from 'express-async-handler';
+import mongoose from 'mongoose';
+
+const toObjectId = (id) => (id instanceof mongoose.Types.ObjectId ? id : new mongoose.Types.ObjectId(String(id)));
 import { generateSalesForecast, calculateRevenueProjection, calculateLeadConversionProbabilities } from '../services/predictiveAnalyticsService.js';
 
 /**
@@ -207,6 +210,11 @@ const getInventoryTurnoverPrediction = asyncHandler(async (req, res) => {
     unitType = 'all'
   } = req.query;
 
+  if (projectId && !mongoose.isValidObjectId(projectId)) {
+    res.status(400);
+    throw new Error('Choose a project from the list.');
+  }
+
   try {
     console.log('🏠 Generating inventory turnover prediction...', { 
       organizationId: req.user.organization, 
@@ -241,6 +249,22 @@ const getInventoryTurnoverPrediction = asyncHandler(async (req, res) => {
 // ================================
 
 /**
+ * The $match for counting a project's units. Aggregate pipelines are not cast
+ * by Mongoose, so ids must be ObjectIds here — with the project id as text the
+ * match found no units and every count was 0. Pure.
+ */
+export const inventoryMatchQuery = (organizationId, projectId, unitType = 'all') => {
+  const matchQuery = { organization: toObjectId(organizationId) };
+  if (projectId) {
+    matchQuery.project = toObjectId(projectId);
+  }
+  if (unitType && unitType !== 'all') {
+    matchQuery.type = unitType;
+  }
+  return matchQuery;
+};
+
+/**
  * Calculate inventory turnover prediction
  */
 const calculateInventoryTurnover = async (organizationId, projectId, period, unitType) => {
@@ -249,13 +273,7 @@ const calculateInventoryTurnover = async (organizationId, projectId, period, uni
     const { default: Unit } = await import('../models/unitModel.js');
     const { default: Sale } = await import('../models/salesModel.js');
 
-    const matchQuery = { organization: organizationId };
-    if (projectId) {
-      matchQuery.project = projectId;
-    }
-    if (unitType !== 'all') {
-      matchQuery.type = unitType;
-    }
+    const matchQuery = inventoryMatchQuery(organizationId, projectId, unitType);
 
     // Get current inventory
     const inventoryData = await Unit.aggregate([

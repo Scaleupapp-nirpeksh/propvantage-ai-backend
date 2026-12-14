@@ -16,11 +16,12 @@ const autoIncrement = AutoIncrement(mongoose);
 const invoiceSchema = new mongoose.Schema({
   // === BASIC IDENTIFICATION ===
   
-  // Auto-generated invoice number (per organization)
+  // Auto-generated invoice number (per organization). Unique within an
+  // organization only (the compound index below): every organization's first
+  // invoice of a year is INV-<year>-000001. The old database-wide unique index
+  // is dropped on boot by utils/ensureIndexes.js.
   invoiceNumber: {
-    type: String,
-    unique: true,
-    index: true
+    type: String
   },
   
   // Sequential number for this organization
@@ -496,36 +497,49 @@ invoiceSchema.virtual('displayInvoiceNumber').get(function() {
   return `${this.invoicePrefix}-${this.financialYear}-${String(this.sequenceNumber).padStart(6, '0')}`;
 });
 
+// === PRE-VALIDATE MIDDLEWARE ===
+
+/**
+ * Indian financial year (April to March) of a date, e.g. 2026-12-14 → "2026-27".
+ * @param {Date} date
+ * @returns {string}
+ */
+export const financialYearOf = (date = new Date()) => {
+  const d = date instanceof Date && !Number.isNaN(date.getTime()) ? date : new Date();
+  const year = d.getFullYear();
+  return d.getMonth() >= 3
+    ? `${year}-${(year + 1).toString().slice(2)}`
+    : `${year - 1}-${year.toString().slice(2)}`;
+};
+
+// Defaults for required fields. Mongoose checks `required` BEFORE pre('save')
+// hooks run, so these must be filled in at validation time, otherwise every
+// new invoice is refused with "financialYear is required".
+invoiceSchema.pre('validate', function(next) {
+  if (this.isNew) {
+    if (!this.financialYear) {
+      this.financialYear = financialYearOf(this.invoiceDate || new Date());
+    }
+    // Due date defaults to 30 days after the invoice date
+    if (!this.dueDate) {
+      const from = this.invoiceDate ? this.invoiceDate.getTime() : Date.now();
+      this.dueDate = new Date(from + (30 * 24 * 60 * 60 * 1000));
+    }
+  }
+  next();
+});
+
 // === PRE-SAVE MIDDLEWARE ===
 
 invoiceSchema.pre('save', async function(next) {
   try {
     // Generate invoice number if new document
     if (this.isNew) {
-      // Generate financial year if not provided
-      if (!this.financialYear) {
-        const currentDate = new Date();
-        const currentYear = currentDate.getFullYear();
-        const currentMonth = currentDate.getMonth();
-        
-        // Financial year starts from April
-        if (currentMonth >= 3) { // April to March
-          this.financialYear = `${currentYear}-${(currentYear + 1).toString().slice(2)}`;
-        } else {
-          this.financialYear = `${currentYear - 1}-${currentYear.toString().slice(2)}`;
-        }
-      }
-      
       // Auto-generate sequence number and invoice number
       if (!this.sequenceNumber) {
         await this.generateInvoiceNumber();
       }
-      
-      // Set due date if not provided (default 30 days)
-      if (!this.dueDate) {
-        this.dueDate = new Date(this.invoiceDate.getTime() + (30 * 24 * 60 * 60 * 1000));
-      }
-      
+
       // Calculate pending amount
       this.paymentDetails.pendingAmount = this.financialSummary.totalAmount - this.paymentDetails.totalPaid;
     }
@@ -571,14 +585,22 @@ invoiceSchema.methods.updateStatusBasedOnPayment = function() {
   const totalAmount = this.financialSummary.totalAmount;
   const paidAmount = this.paymentDetails.totalPaid;
   const currentDate = new Date();
-  
+
+  // A cancelled invoice stays cancelled.
+  if (this.status === 'cancelled') {
+    this.paymentDetails.pendingAmount = Math.max(0, totalAmount - paidAmount);
+    return;
+  }
+
   if (paidAmount === 0) {
-    // No payment received
-    if (currentDate > this.dueDate && this.status !== 'cancelled') {
+    // No payment received. A draft, or one that is ready to send ('generated'),
+    // has not gone to the buyer yet: it keeps its status (it must not turn
+    // into 'sent', or 'overdue', just because it was saved).
+    if (this.status === 'draft' || this.status === 'generated') {
+      // Keep as it is
+    } else if (this.dueDate && currentDate > this.dueDate) {
       this.status = 'overdue';
-    } else if (this.status === 'draft') {
-      // Keep as draft
-    } else if (this.status !== 'cancelled') {
+    } else {
       this.status = 'sent';
     }
   } else if (paidAmount >= totalAmount) {

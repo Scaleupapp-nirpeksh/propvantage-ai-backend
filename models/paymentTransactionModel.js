@@ -292,6 +292,15 @@ const paymentTransactionSchema = new mongoose.Schema({
     trim: true
   },
   
+  // For a payment that must be recorded only once from its source: a bank
+  // statement deposit carries "BS-<fingerprint>" here (unique, so the same
+  // deposit can never be recorded twice). Its receipt number
+  // (transactionNumber) is the normal one, like any payment recorded by hand.
+  sourceKey: {
+    type: String,
+    trim: true
+  },
+
   // Set when this receipt was brought in from an accounting system rather than
   // typed into PropVantage. Such receipts are never sent back out.
   externalSource: {
@@ -321,12 +330,17 @@ paymentTransactionSchema.virtual('isCleared').get(function() {
   return this.status === 'cleared' || this.status === 'completed';
 });
 
+// When a query leaves out `paymentAllocations` (a populate that picks a few
+// fields), these are unknown rather than a crash or a wrong 0.
 paymentTransactionSchema.virtual('totalAllocated').get(function() {
-  return this.paymentAllocations.reduce((sum, allocation) => sum + allocation.allocatedAmount, 0);
+  if (!Array.isArray(this.paymentAllocations)) return undefined;
+  return this.paymentAllocations.reduce((sum, allocation) => sum + (Number(allocation?.allocatedAmount) || 0), 0);
 });
 
 paymentTransactionSchema.virtual('unallocatedAmount').get(function() {
-  return this.amount - this.totalAllocated;
+  const allocated = this.totalAllocated;
+  if (allocated === undefined || typeof this.amount !== 'number') return undefined;
+  return this.amount - allocated;
 });
 
 // Instance methods
@@ -538,6 +552,10 @@ paymentTransactionSchema.index({ status: 1 });
 paymentTransactionSchema.index({ paymentDate: 1 });
 paymentTransactionSchema.index({ transactionNumber: 1 });
 paymentTransactionSchema.index({ 'paymentMethodDetails.referenceNumber': 1 });
+paymentTransactionSchema.index(
+  { sourceKey: 1 },
+  { unique: true, partialFilterExpression: { sourceKey: { $type: 'string' } } }
+);
 
 // Field-level encryption for PII data
 paymentTransactionSchema.plugin(encryptionPlugin, {

@@ -30,6 +30,7 @@ import {
   reopenLeadAfterSaleCancellation,
   cleanUpCommissionAfterSaleCancellation,
 } from '../services/saleCancellationService.js';
+import { buildSalesQueryFilters, castSaleFilter, withProject } from '../utils/salesFilters.js';
 
 /**
  * @desc    Create a new sale (book a unit) - UPDATED for frontend compatibility
@@ -511,9 +512,9 @@ const getSales = asyncHandler(async (req, res) => {
       baseFilters.paymentStatus = paymentStatus;
     }
 
-    // Add project filter
+    // Add project filter (never widening the projects this person may see)
     if (project && project !== 'all') {
-      baseFilters.project = project;
+      baseFilters.project = withProject(baseFilters, project).project;
     }
 
     // Add salesperson filter
@@ -553,7 +554,8 @@ const getSales = asyncHandler(async (req, res) => {
       
       const searchPipeline = [
         {
-          $match: baseFilters
+          // cast: an aggregate does not turn id text into ObjectIds by itself
+          $match: castSaleFilter(Sale, baseFilters)
         },
         {
           $lookup: {
@@ -949,9 +951,22 @@ const getSalesAnalytics = asyncHandler(async (req, res) => {
 });
 
 const getSalesPipeline = asyncHandler(async (req, res) => {
+  // The filters the page asks for (project, salesperson, period, dates) —
+  // never more than the projects this person may see.
+  let match;
+  try {
+    match = castSaleFilter(Sale, buildSalesQueryFilters(req.query, {
+      organization: req.user.organization,
+      ...projectAccessFilter(req),
+    }));
+  } catch (castErr) {
+    res.status(400);
+    throw new Error('Choose a project or salesperson from the list.');
+  }
+
   try {
     const pipeline = await Sale.aggregate([
-      { $match: { organization: req.user.organization, ...projectAccessFilter(req) } },
+      { $match: match },
       {
         $group: {
           _id: '$status',
@@ -983,8 +998,9 @@ const getSalesPipeline = asyncHandler(async (req, res) => {
 
 const calculateSalesStats = async (organizationId, filters = {}) => {
   try {
-    const baseFilters = { organization: organizationId };
-    const allFilters = { ...baseFilters, ...filters };
+    // The same filters as the list (status, project, salesperson, dates, and
+    // the projects this person may see), cast for the aggregate $match.
+    const baseFilters = castSaleFilter(Sale, { ...filters, organization: organizationId });
 
     // Total sales and revenue
     const totalStats = await Sale.aggregate([
@@ -1007,8 +1023,7 @@ const calculateSalesStats = async (organizationId, filters = {}) => {
     const monthlyStats = await Sale.aggregate([
       {
         $match: {
-          ...baseFilters,
-          bookingDate: { $gte: startOfMonth }
+          $and: [baseFilters, { bookingDate: { $gte: startOfMonth } }]
         }
       },
       {

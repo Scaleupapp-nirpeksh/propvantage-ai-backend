@@ -847,10 +847,11 @@ const calculateRevenueProjection = async (salesForecast, organizationId, project
     const { default: Unit } = await import('../models/unitModel.js');
     const { default: Sale } = await import('../models/salesModel.js');
 
-    // Get average unit prices
-    const matchQuery = { organization: organizationId };
+    // Get average unit prices. Aggregate pipelines are not cast by Mongoose:
+    // ids must be ObjectIds or the match finds nothing.
+    const matchQuery = { organization: new mongoose.Types.ObjectId(String(organizationId)) };
     if (projectId) {
-      matchQuery.project = projectId;
+      matchQuery.project = new mongoose.Types.ObjectId(String(projectId));
     }
 
     const yearAgo = new Date(); yearAgo.setMonth(yearAgo.getMonth() - 12);

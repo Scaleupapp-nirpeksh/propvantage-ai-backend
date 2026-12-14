@@ -3,6 +3,7 @@
 // Provides org-wide overview KPIs and side-by-side project comparison metrics.
 
 import mongoose from 'mongoose';
+import { OPEN_INSTALLMENT_STATUSES } from './payments/installmentStatus.js';
 
 // ─── DYNAMIC MODEL IMPORTS ─────────────────────────────────────────────────────
 let Project, Tower, Unit, Lead, Interaction, Sale,
@@ -115,6 +116,21 @@ const buildProjectFilter = (accessibleProjectIds) => {
     pidf: { _id: { $in: ids } },
   };
 };
+
+/**
+ * $match for the instalments that make up "Outstanding": open instalments
+ * (pending, due, overdue, part paid — not paid, waived or cancelled) of the
+ * given live payment plans, within the allowed projects. Pure.
+ * @param {ObjectId} orgObjectId
+ * @param {ObjectId[]} planIds  active / defaulted payment plans
+ * @param {object} pf  `pf` from buildProjectFilter
+ */
+const outstandingInstallmentsMatch = (orgObjectId, planIds, pf = {}) => ({
+  organization: orgObjectId,
+  paymentPlan: { $in: planIds },
+  status: { $in: OPEN_INSTALLMENT_STATUSES },
+  ...pf,
+});
 
 /**
  * Pipeline stages that keep only the commission records of bookings in the
@@ -269,17 +285,21 @@ const aggregateRevenue = async (orgId, dateRange, pf = {}) => {
         { $match: { organization: orgObjectId, status: 'overdue', ...pf } },
         { $group: { _id: null, total: { $sum: '$pendingAmount' }, count: { $sum: 1 } } },
       ]),
-      // Outstanding from payment plans
-      PaymentPlan.aggregate([
-        { $match: { organization: orgObjectId, status: { $in: ['active', 'defaulted'] }, ...pf } },
-        {
-          $group: {
-            _id: null,
-            totalOutstanding: { $sum: { $ifNull: ['$financialSummary.totalOutstanding', 0] } },
-            totalPaid: { $sum: { $ifNull: ['$financialSummary.totalPaid', 0] } },
-          },
-        },
-      ]),
+      // Outstanding: what is still unpaid on the open instalments of live
+      // (active / defaulted) payment plans. Worked out from the instalments
+      // themselves — the same source as the overdue figure — because a plan's
+      // stored financialSummary.totalOutstanding is only refreshed when a
+      // payment is recorded and can read 0 next to large overdue amounts.
+      (async () => {
+        const livePlanIds = await PaymentPlan.distinct('_id', {
+          organization: orgObjectId, status: { $in: ['active', 'defaulted'] }, ...pf,
+        });
+        if (livePlanIds.length === 0) return [];
+        return Installment.aggregate([
+          { $match: outstandingInstallmentsMatch(orgObjectId, livePlanIds, pf) },
+          { $group: { _id: null, totalOutstanding: { $sum: { $ifNull: ['$pendingAmount', 0] } } } },
+        ]);
+      })(),
     ]);
 
     const totalSalesValue = allSales[0]?.total || 0;
@@ -1234,14 +1254,21 @@ const getLeadershipProjectComparison = async (orgId, period, startDate, endDate,
 
 // ─── ALERT GENERATION ───────────────────────────────────────────────────────────
 
+// Alerts are read by people: plain words, singular / plural handled, and
+// amounts in ₹ with Indian grouping (₹86,52,825).
+const inr = (n) => `₹${Math.round(Number(n) || 0).toLocaleString('en-IN')}`;
+const countOf = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const isAre = (n) => (n === 1 ? 'is' : 'are');
+
 const generateProjectAlerts = ({ construction, invoicing, revenue, tasks, od }) => {
   const alerts = [];
 
   if (construction.delayed > 0) {
+    const n = construction.delayed;
     alerts.push({
       type: 'delayed_milestone',
-      severity: construction.delayed >= 3 ? 'critical' : 'warning',
-      message: `${construction.delayed} construction milestone(s) delayed`,
+      severity: n >= 3 ? 'critical' : 'warning',
+      message: `${countOf(n, 'construction milestone', 'construction milestones')} ${isAre(n)} behind schedule`,
     });
   }
 
@@ -1249,23 +1276,29 @@ const generateProjectAlerts = ({ construction, invoicing, revenue, tasks, od }) 
     alerts.push({
       type: 'cost_overrun',
       severity: construction.costVariance.variancePercent > 20 ? 'critical' : 'warning',
-      message: `Construction cost ${construction.costVariance.variancePercent}% over budget`,
+      message: `Construction is costing ${construction.costVariance.variancePercent}% more than the budget`,
     });
   }
 
   if (invoicing.overdueCount > 0) {
+    const n = invoicing.overdueCount;
     alerts.push({
       type: 'overdue_invoices',
-      severity: invoicing.overdueCount >= 3 ? 'warning' : 'info',
-      message: `${invoicing.overdueCount} invoice(s) overdue totaling ${invoicing.overdueAmount.toLocaleString('en-IN')}`,
+      severity: n >= 3 ? 'warning' : 'info',
+      message: n === 1
+        ? `1 invoice is overdue (${inr(invoicing.overdueAmount)})`
+        : `${n} invoices are overdue, ${inr(invoicing.overdueAmount)} in all`,
     });
   }
 
   if (od?.overdueCount > 0) {
+    const n = od.overdueCount;
     alerts.push({
       type: 'overdue_installments',
-      severity: od.overdueCount >= 5 ? 'critical' : 'warning',
-      message: `${od.overdueCount} installment(s) overdue totaling ${(od.overdueAmount || 0).toLocaleString('en-IN')}`,
+      severity: n >= 5 ? 'critical' : 'warning',
+      message: n === 1
+        ? `1 instalment is overdue (${inr(od.overdueAmount)})`
+        : `${n} instalments are overdue, ${inr(od.overdueAmount)} in all`,
     });
   }
 
@@ -1273,7 +1306,7 @@ const generateProjectAlerts = ({ construction, invoicing, revenue, tasks, od }) 
     alerts.push({
       type: 'low_revenue',
       severity: 'warning',
-      message: `Revenue achievement at ${revenue.achievementRate}% of target`,
+      message: `Sales have reached only ${revenue.achievementRate}% of the target`,
     });
   }
 
@@ -1281,7 +1314,7 @@ const generateProjectAlerts = ({ construction, invoicing, revenue, tasks, od }) 
     alerts.push({
       type: 'overdue_tasks',
       severity: 'warning',
-      message: `${tasks.overdue} overdue tasks require attention`,
+      message: `${tasks.overdue} tasks are overdue and need attention`,
     });
   }
 
@@ -1350,4 +1383,4 @@ const buildComparisonHighlights = (projects) => {
 
 // ─── EXPORTS ────────────────────────────────────────────────────────────────────
 
-export { getLeadershipOverview, getLeadershipProjectComparison, buildProjectFilter, buildCommissionProjectStages };
+export { getLeadershipOverview, getLeadershipProjectComparison, buildProjectFilter, buildCommissionProjectStages, outstandingInstallmentsMatch, generateProjectAlerts };
