@@ -482,6 +482,44 @@ const editSaleAttribution = asyncHandler(async (req, res) => {
 // ─── Performance dashboard ───────────────────────────────────
 
 /**
+ * Aggregate stages: per channel partner, commission earned on live bookings,
+ * paid in all (part payments count: a part not yet paid in full shows its
+ * paidAmount, a part marked paid its full amount — the same rule as
+ * utils/commissionMoney.js payoutPaidAmount) and paid on live bookings.
+ */
+export const commissionDashboardStages = (orgId) => [
+  { $match: { organization: orgId } },
+  {
+    $addFields: {
+      _live: { $ne: ['$status', 'cancelled'] },
+      paidAmount: {
+        $sum: {
+          $map: {
+            input: { $ifNull: ['$payouts', []] },
+            as: 'p',
+            in: {
+              $cond: [
+                { $eq: ['$$p.status', 'paid'] },
+                { $ifNull: ['$$p.amount', 0] },
+                { $ifNull: ['$$p.paidAmount', 0] },
+              ],
+            },
+          },
+        },
+      },
+    },
+  },
+  {
+    $group: {
+      _id: '$channelPartner',
+      commissionNet: { $sum: { $cond: ['$_live', { $ifNull: ['$netAmount', 0] }, 0] } },
+      commissionPaid: { $sum: '$paidAmount' },
+      commissionPaidLive: { $sum: { $cond: ['$_live', '$paidAmount', 0] } },
+    },
+  },
+];
+
+/**
  * @desc    Per-channel-partner performance leaderboard + funnel
  * @route   GET /api/channel-partners/dashboard
  * @access  Private (channel_partners:view)
@@ -530,30 +568,13 @@ const getChannelPartnerDashboard = asyncHandler(async (req, res) => {
     },
   ]);
 
-  // Commission earned / paid per CP (cancelled records excluded)
-  const commAgg = await CommissionRecord.aggregate([
-    { $match: { organization: orgId, status: { $ne: 'cancelled' } } },
-    {
-      $addFields: {
-        paidAmount: {
-          $sum: {
-            $map: {
-              input: { $filter: { input: '$payouts', as: 'p', cond: { $eq: ['$$p.status', 'paid'] } } },
-              as: 'p',
-              in: '$$p.amount',
-            },
-          },
-        },
-      },
-    },
-    {
-      $group: {
-        _id: '$channelPartner',
-        commissionNet: { $sum: '$netAmount' },
-        commissionPaid: { $sum: '$paidAmount' },
-      },
-    },
-  ]);
+  // Commission earned / paid per CP (commissionDashboardStages above).
+  //   commissionNet  — earned on live bookings (cancelled records left out);
+  //   commissionPaid — everything actually paid to the firm, part payments
+  //                    included, and payments on bookings cancelled since
+  //                    (that money did go out; any recovery is listed apart);
+  //   commissionPending — still to pay on live bookings.
+  const commAgg = await CommissionRecord.aggregate(commissionDashboardStages(orgId));
 
   const byId = (rows) => Object.fromEntries(rows.map((r) => [String(r._id), r]));
   const leadMap = byId(leadAgg);
@@ -568,6 +589,7 @@ const getChannelPartnerDashboard = asyncHandler(async (req, res) => {
       const comm = commMap[id] || {};
       const commissionNet = comm.commissionNet || 0;
       const commissionPaid = comm.commissionPaid || 0;
+      const commissionPaidLive = comm.commissionPaidLive || 0;
       return {
         channelPartnerId: p._id,
         firmName: p.firmName,
@@ -577,7 +599,8 @@ const getChannelPartnerDashboard = asyncHandler(async (req, res) => {
         bookingValue: sale.bookingValue || 0,
         commissionNet,
         commissionPaid,
-        commissionPending: commissionNet - commissionPaid,
+        commissionPending: Math.max(0, Math.round((commissionNet - commissionPaidLive) * 100) / 100),
+        commissionPaidOnCancelledBookings: Math.round((commissionPaid - commissionPaidLive) * 100) / 100,
       };
     })
     .sort((a, b) => b.bookingValue - a.bookingValue);

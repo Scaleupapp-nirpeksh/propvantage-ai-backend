@@ -315,6 +315,10 @@ const userSchema = new mongoose.Schema(
         lead_follow_up_due: { type: Boolean, default: true },
         milestone_delayed: { type: Boolean, default: true },
         sale_booked: { type: Boolean, default: true },
+        // Commission paid on a booking that was later cancelled (the app's
+        // alert settings offer these; without them here a choice was dropped).
+        commission_recovery_created: { type: Boolean, default: true },
+        commission_recovery_updated: { type: Boolean, default: true },
       },
     },
   },
