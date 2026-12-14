@@ -21,6 +21,7 @@ import {
   isoWeekOf,
   listForUser,
 } from '../services/people/reflectionService.js';
+import { boundsFromIsoWeek } from '../utils/isoWeek.js';
 
 // =============================================================================
 // listMine
@@ -76,8 +77,27 @@ export const getReflection = asyncHandler(async (req, res) => {
   }).lean();
 
   if (!doc) {
-    res.status(404);
-    throw new Error(`No reflection found for ${isoWeek}`);
+    // Nothing written yet this week is not an error: answer with an empty note,
+    // in the same shape as a saved one, so the editor can simply start.
+    let bounds;
+    try {
+      bounds = boundsFromIsoWeek(String(isoWeek));
+    } catch {
+      res.status(400);
+      throw new Error('That week could not be read. Please pick the week again.');
+    }
+    return res.json({
+      success: true,
+      data: {
+        isoWeek,
+        weekStart: bounds.weekStart,
+        weekEnd: bounds.weekEnd,
+        status: 'none',
+        answers: {},
+        submittedAt: null,
+        started: false,
+      },
+    });
   }
 
   res.json({ success: true, data: doc });

@@ -187,14 +187,29 @@ describe('getReflection', () => {
     expect(res.json).toHaveBeenCalledWith({ success: true, data: doc });
   });
 
-  test('calls next with 404 when not found', async () => {
+  test('answers 200 with an empty note when nothing is started yet', async () => {
     mockFindOne.mockReturnValueOnce({ lean: () => Promise.resolve(null) });
 
-    const req = { user: USER, params: {}, query: { isoWeek: '2026-W25' } };
+    const req = { user: USER, params: { isoWeek: '2026-W25' }, query: {} };
     const res = mockRes();
     await getReflection(req, res, mockNext);
 
-    expect(res.status).toHaveBeenCalledWith(404);
+    expect(res.status).not.toHaveBeenCalledWith(404);
+    expect(mockNext).not.toHaveBeenCalled();
+    const body = res.json.mock.calls[0][0];
+    expect(body.success).toBe(true);
+    expect(body.data).toMatchObject({ isoWeek: '2026-W25', status: 'none', answers: {}, submittedAt: null });
+    expect(body.data.weekStart.toISOString()).toBe('2026-06-15T00:00:00.000Z');
+  });
+
+  test('answers 400 for a week that cannot be read', async () => {
+    mockFindOne.mockReturnValueOnce({ lean: () => Promise.resolve(null) });
+
+    const req = { user: USER, params: { isoWeek: 'week-25' }, query: {} };
+    const res = mockRes();
+    await getReflection(req, res, mockNext);
+
+    expect(res.status).toHaveBeenCalledWith(400);
     expect(mockNext).toHaveBeenCalledWith(expect.any(Error));
   });
 
