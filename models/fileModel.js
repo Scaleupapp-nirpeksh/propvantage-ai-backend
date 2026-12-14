@@ -31,7 +31,12 @@ const fileSchema = new mongoose.Schema(
       required: true,
       enum: ['Lead', 'Project', 'Sale', 'Unit', 'User', 'Organization', 'Commission', 'Payment', 'Message',
         // Signed copies from "Sign documents" are filed with the partner or brokerage invoice they belong to.
-        'ChannelPartner', 'CommissionInvoice'],
+        'ChannelPartner', 'CommissionInvoice',
+        // Task files, site photos, contractor papers, support ticket and chat attachments.
+        'Task', 'ConstructionMilestone', 'Contractor', 'SupportTicket', 'Conversation',
+        // The real model names behind the older 'Payment' and 'Commission' values
+        // (those two stay listed so records already saved with them stay valid).
+        'PaymentTransaction', 'CommissionRecord'],
     },
     // File metadata
     originalName: {
@@ -48,9 +53,11 @@ const fileSchema = new mongoose.Schema(
       type: String,
       required: true,
     },
+    // Worked out from originalName before every validation (see pre('validate')),
+    // so callers never have to send it. Empty for a name without an extension.
     fileExtension: {
       type: String,
-      required: true,
+      default: '',
       lowercase: true
     },
     size: {
@@ -227,7 +234,7 @@ const fileSchema = new mongoose.Schema(
       },
       action: {
         type: String,
-        enum: ['view', 'download', 'share', 'edit', 'delete']
+        enum: ['view', 'download', 'share', 'edit', 'delete', 'upload', 'approve', 'reject', 'comment']
       },
       timestamp: {
         type: Date,
@@ -358,8 +365,10 @@ fileSchema.virtual('approvalProgress').get(function() {
 
 // Method to check if user has access to this file
 fileSchema.methods.hasUserAccess = function(user, action = 'view') {
-  // File owner always has access
-  if (this.uploadedBy.toString() === user._id.toString()) {
+  // File owner always has access (uploadedBy may be populated, or empty when
+  // that person's record is gone)
+  const uploader = this.uploadedBy?._id || this.uploadedBy;
+  if (uploader && uploader.toString() === user._id.toString()) {
     return true;
   }
   
@@ -499,25 +508,30 @@ fileSchema.statics.searchFiles = function(organizationId, searchTerm, options = 
     .sort({ score: { $meta: 'textScore' } });
 };
 
-// Pre-save middleware to update file extension
-fileSchema.pre('save', function(next) {
-  if (this.isModified('originalName') || this.isNew) {
-    const lastDotIndex = this.originalName.lastIndexOf('.');
-    this.fileExtension = lastDotIndex > -1 ? 
-      this.originalName.substring(lastDotIndex + 1).toLowerCase() : '';
-  }
-  
-  // Check expiry
-  this.checkExpiry();
-  
-  next();
-});
+/** The extension of a file name, lower case ('' when there is none). */
+export const extensionOf = (name) => {
+  const text = String(name || '');
+  const lastDotIndex = text.lastIndexOf('.');
+  return lastDotIndex > -1 ? text.substring(lastDotIndex + 1).toLowerCase() : '';
+};
 
-// Pre-save middleware to set file name if not provided
-fileSchema.pre('save', function(next) {
+// Work out the file extension before validation runs (a pre('save') hook runs
+// after validation, too late for a required field).
+fileSchema.pre('validate', function(next) {
+  if (this.originalName && (this.isModified('originalName') || this.isNew || !this.fileExtension)) {
+    this.fileExtension = extensionOf(this.originalName);
+  }
+  // The file name defaults to the original name (it is required, so this too
+  // must happen before validation).
   if (!this.fileName && this.originalName) {
     this.fileName = this.originalName;
   }
+  next();
+});
+
+// Pre-save middleware: check expiry
+fileSchema.pre('save', function(next) {
+  this.checkExpiry();
   next();
 });
 

@@ -12,8 +12,7 @@ import {
   getVersionHistory,
   addComment,
   getComments,
-  shareDocument,
-  getDocumentAnalytics
+  shareDocument
 } from '../controllers/documentApprovalController.js';
 
 // Import security middleware
@@ -129,17 +128,7 @@ router.post(
   shareDocument
 );
 
-// =============================================================================
-// ANALYTICS ROUTES
-// =============================================================================
-
-// @route   GET /api/documents/analytics
-// @desc    Get document analytics
-// @access  Private (Management roles)
-router.get(
-  '/analytics',
-  hasPermission(PERMISSIONS.DOCUMENTS.ANALYTICS),
-  getDocumentAnalytics
-);
+// GET /api/documents/analytics is declared in documentRoutes.js, before its
+// '/:id' route (this router is mounted after that one).
 
 export default router;

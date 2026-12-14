@@ -7,6 +7,7 @@ import Contractor from '../models/contractorModel.js';
 import Project from '../models/projectModel.js';
 import File from '../models/fileModel.js';
 import { uploadFileToS3 } from '../services/s3Service.js';
+import { systemCategory, removeStoredFiles } from '../services/storedFiles.js';
 import mongoose from 'mongoose';
 import { verifyProjectAccess, projectAccessFilter } from '../utils/projectAccessHelper.js';
 
@@ -460,51 +461,64 @@ const uploadProgressPhotos = asyncHandler(async (req, res) => {
   verifyProjectAccess(req, res, milestone.project?._id || milestone.project);
 
   const uploadedPhotos = [];
+  // Site photos are kept under the company's "Site photos" kind of paper (a
+  // milestone's own category is a word like "Structural", not a kind of paper).
+  const photoCategory = await systemCategory(req.user.organization, req.user._id, 'sitePhotos');
+  const stored = []; // everything kept so far, removed again if the request fails
 
-  for (const file of files) {
-    // Upload to S3
-    const folder = `construction/milestones/${milestone._id}/photos`;
-    const { url, s3Key } = await uploadFileToS3(file, folder);
+  try {
+    for (const file of files) {
+      // Upload to S3
+      const folder = `construction/milestones/${milestone._id}/photos`;
+      const { url, s3Key } = await uploadFileToS3(file, folder);
+      const item = { s3Key };
+      stored.push(item);
 
-    // Create file record
-    const fileRecord = await File.create({
-      organization: req.user.organization,
-      uploadedBy: req.user._id,
-      category: milestone.category, // You might want to create a specific category for progress photos
-      associatedResource: milestone._id,
-      resourceType: 'ConstructionMilestone',
-      originalName: file.originalname,
-      fileName: file.originalname,
-      title: `Progress Photo - ${milestone.name}`,
-      description: description || `Progress photo for ${milestone.name}`,
-      tags: ['progress-photo', 'construction', milestone.type.toLowerCase()],
-      mimeType: file.mimetype,
-      size: file.size,
-      url,
-      s3Key,
-      accessLevel: 'organization'
-    });
+      // Create file record
+      const fileRecord = await File.create({
+        organization: req.user.organization,
+        uploadedBy: req.user._id,
+        category: photoCategory._id,
+        associatedResource: milestone._id,
+        resourceType: 'ConstructionMilestone',
+        originalName: file.originalname,
+        fileName: file.originalname,
+        title: `Progress Photo - ${milestone.name}`,
+        description: description || `Progress photo for ${milestone.name}`,
+        tags: ['progress-photo', 'construction', String(milestone.type || '').toLowerCase()].filter(Boolean),
+        mimeType: file.mimetype,
+        size: file.size,
+        url,
+        s3Key,
+        accessLevel: 'organization'
+      });
+      item.fileId = fileRecord._id;
 
-    // Add to milestone progress photos
-    milestone.progressPhotos.push({
-      photo: fileRecord._id,
-      takenAt: new Date(),
-      takenBy: req.user._id,
-      description,
-      location,
-      isBeforePhoto,
-      isAfterPhoto
-    });
+      // Add to milestone progress photos
+      milestone.progressPhotos.push({
+        photo: fileRecord._id,
+        takenAt: new Date(),
+        takenBy: req.user._id,
+        description,
+        location,
+        isBeforePhoto,
+        isAfterPhoto
+      });
 
-    uploadedPhotos.push({
-      fileId: fileRecord._id,
-      url: fileRecord.url,
-      description,
-      takenAt: new Date()
-    });
+      uploadedPhotos.push({
+        fileId: fileRecord._id,
+        url: fileRecord.url,
+        description,
+        takenAt: new Date()
+      });
+    }
+
+    await milestone.save();
+  } catch (err) {
+    // Leave nothing behind: no stored photo and no record without its step.
+    await removeStoredFiles(stored);
+    throw err;
   }
-
-  await milestone.save();
 
   res.status(201).json({
     success: true,

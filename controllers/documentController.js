@@ -4,8 +4,8 @@
 import asyncHandler from 'express-async-handler';
 import DocumentCategory from '../models/documentCategoryModel.js';
 import File from '../models/fileModel.js';
-import { uploadFileToS3 } from '../services/s3Service.js';
 import mongoose from 'mongoose';
+import { resolveResourceType, findOwnedResource, keepStoredFile } from '../services/storedFiles.js';
 
 // =============================================================================
 // DOCUMENT CATEGORY MANAGEMENT
@@ -238,7 +238,6 @@ const deleteDocumentCategory = asyncHandler(async (req, res) => {
 const uploadDocument = asyncHandler(async (req, res) => {
   const { 
     associatedResource, 
-    resourceType, 
     categoryId, 
     title, 
     description, 
@@ -256,9 +255,19 @@ const uploadDocument = asyncHandler(async (req, res) => {
     throw new Error('No file uploaded');
   }
 
-  if (!associatedResource || !resourceType || !categoryId) {
+  if (!associatedResource || !req.body.resourceType || !categoryId) {
     res.status(400);
     throw new Error('Associated resource, resource type, and category are required');
+  }
+
+  const resourceType = resolveResourceType(req.body.resourceType);
+  if (!resourceType) {
+    res.status(400);
+    throw new Error('Documents cannot be kept with this kind of record.');
+  }
+  if (!mongoose.isValidObjectId(categoryId)) {
+    res.status(400);
+    throw new Error('Please choose a kind of paper for this document.');
   }
 
   // Verify category exists and user has access
@@ -291,26 +300,29 @@ const uploadDocument = asyncHandler(async (req, res) => {
   }
 
   // Verify associated resource exists
-  const ResourceModel = mongoose.model(resourceType);
-  const resource = await ResourceModel.findOne({
-    _id: associatedResource,
-    organization: req.user.organization
-  });
+  const resource = await findOwnedResource(resourceType, associatedResource, req.user.organization);
 
   if (!resource) {
     res.status(404);
-    throw new Error(`${resourceType} not found or you do not have permission to access it`);
+    throw new Error('We could not find the record this document is for.');
   }
-
-  // Upload file to S3
-  const folder = `documents/${resourceType.toLowerCase()}s/${associatedResource}`;
-  const { url, s3Key } = await uploadFileToS3(file, folder);
 
   // Get approval workflow
   const approvalWorkflow = category.getApprovalWorkflow(req.user);
 
-  // Create file document
-  const fileDoc = await File.create({
+  // Tags and custom fields arrive as text in a multipart form.
+  const tagList = Array.isArray(tags)
+    ? tags.map(tag => String(tag).trim()).filter(Boolean)
+    : (tags ? String(tags).split(',').map(tag => tag.trim()).filter(Boolean) : []);
+  let customFieldValues = customFields;
+  if (typeof customFieldValues === 'string') {
+    try { customFieldValues = JSON.parse(customFieldValues); } catch { customFieldValues = null; }
+  }
+
+  // Upload the file, then save its record. If the record cannot be saved the
+  // stored file is deleted again, so no orphan files are left in storage.
+  const folder = `documents/${resourceType.toLowerCase()}s/${associatedResource}`;
+  const fileDoc = await keepStoredFile(file, folder, ({ url, s3Key }) => File.create({
     organization: req.user.organization,
     uploadedBy: req.user._id,
     category: categoryId,
@@ -320,30 +332,35 @@ const uploadDocument = asyncHandler(async (req, res) => {
     fileName: title || file.originalname,
     title: title || file.originalname,
     description,
-    tags: tags ? tags.split(',').map(tag => tag.trim()) : [],
+    tags: tagList,
     mimeType: file.mimetype,
     size: file.size,
     url,
     s3Key,
     accessLevel,
     expiryDate: expiryDate ? new Date(expiryDate) : null,
-    customFields: customFields ? new Map(Object.entries(customFields)) : new Map(),
+    customFields: customFieldValues && typeof customFieldValues === 'object' ? new Map(Object.entries(customFieldValues)) : new Map(),
     approvalStatus: approvalWorkflow.requiresApproval ? 
       (approvalWorkflow.hasAutoApproval ? 'approved' : 'pending') : 'not_required',
     approvalWorkflow: approvalWorkflow.requiresApproval ? {
       requiredApprovals: approvalWorkflow.requiredApprovals,
+      // Each approver named on the kind of paper gets a pending decision, the
+      // same as for a new version (otherwise nobody could approve it).
       approvals: approvalWorkflow.hasAutoApproval ? [{
         approver: req.user._id,
         status: 'approved',
         comment: 'Auto-approved based on user role',
         timestamp: new Date()
-      }] : []
-    } : undefined
-  });
-
-  // Log access
-  fileDoc.logAccess(req.user, 'upload', req.ip, req.get('User-Agent'));
-  await fileDoc.save();
+      }] : (approvalWorkflow.approvers || []).map(approver => ({ approver, status: 'pending' }))
+    } : undefined,
+    accessLog: [{
+      user: req.user._id,
+      action: 'upload',
+      ipAddress: req.ip,
+      userAgent: req.get('User-Agent'),
+      timestamp: new Date()
+    }]
+  }));
 
   // Update category statistics
   await updateCategoryStatistics(categoryId);

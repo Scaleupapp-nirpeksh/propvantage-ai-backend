@@ -1,7 +1,7 @@
 // File: services/s3Service.js
 // Description: Handles file uploads to and pre-signed downloads from Amazon S3.
 
-import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
+import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import 'dotenv/config';
 
@@ -76,4 +76,23 @@ const getPresignedDownloadUrl = async (s3Key, expiresInSeconds = 3600) => {
   return url;
 };
 
-export { uploadFileToS3, getPresignedDownloadUrl };
+/**
+ * Deletes a stored file. Used to tidy up when a file reached storage but the
+ * record for it could not be saved, so no orphan files are left behind.
+ * Best effort: a failure is logged (key only) and never thrown.
+ *
+ * @param {string} s3Key - The S3 object key.
+ * @returns {Promise<boolean>} true when the delete was accepted
+ */
+const deleteFileFromS3 = async (s3Key) => {
+  if (!s3Key) return false;
+  try {
+    await s3Client.send(new DeleteObjectCommand({ Bucket: process.env.S3_BUCKET_NAME, Key: s3Key }));
+    return true;
+  } catch (error) {
+    console.error(`[s3] could not delete ${s3Key}:`, error?.message || error);
+    return false;
+  }
+};
+
+export { uploadFileToS3, getPresignedDownloadUrl, deleteFileFromS3 };

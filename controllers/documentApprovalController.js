@@ -4,8 +4,8 @@
 import asyncHandler from 'express-async-handler';
 import File from '../models/fileModel.js';
 import DocumentCategory from '../models/documentCategoryModel.js';
-import { uploadFileToS3 } from '../services/s3Service.js';
 import mongoose from 'mongoose';
+import { keepStoredFile } from '../services/storedFiles.js';
 
 /**
  * @desc    Get documents pending approval
@@ -130,9 +130,7 @@ const approveDocument = asyncHandler(async (req, res) => {
     document.approvalWorkflow.finalApprovalBy = req.user._id;
   }
 
-  await document.save();
-
-  // Log the approval action
+  // Log the approval action, then save the decision and the log together.
   document.logAccess(req.user, 'approve', req.ip, req.get('User-Agent'));
   await document.save();
 
@@ -203,9 +201,7 @@ const rejectDocument = asyncHandler(async (req, res) => {
   document.approvalWorkflow.finalApprovalDate = new Date();
   document.approvalWorkflow.finalApprovalBy = req.user._id;
 
-  await document.save();
-
-  // Log the rejection action
+  // Log the rejection action, then save the decision and the log together.
   document.logAccess(req.user, 'reject', req.ip, req.get('User-Agent'));
   await document.save();
 
@@ -306,16 +302,10 @@ const uploadNewVersion = asyncHandler(async (req, res) => {
     throw new Error(`File size exceeds maximum allowed size`);
   }
 
-  // Upload new file to S3
+  // Upload the new file and save the new version. If saving fails, the stored
+  // file is deleted again and the current version stays the latest one.
   const folder = `documents/${originalDocument.resourceType.toLowerCase()}s/${originalDocument.associatedResource}`;
-  const { url, s3Key } = await uploadFileToS3(file, folder);
-
-  // Mark current version as not latest
-  originalDocument.isLatestVersion = false;
-  await originalDocument.save();
-
-  // Create new version document
-  const newVersionDoc = await File.create({
+  const newVersionDoc = await keepStoredFile(file, folder, ({ url, s3Key }) => File.create({
     organization: originalDocument.organization,
     uploadedBy: req.user._id,
     category: originalDocument.category,
@@ -352,12 +342,20 @@ const uploadNewVersion = asyncHandler(async (req, res) => {
         approver,
         status: 'pending'
       }))
-    } : undefined
-  });
+    } : undefined,
+    // Log the version upload
+    accessLog: [{
+      user: req.user._id,
+      action: 'upload',
+      ipAddress: req.ip,
+      userAgent: req.get('User-Agent'),
+      timestamp: new Date()
+    }]
+  }));
 
-  // Log the version upload
-  newVersionDoc.logAccess(req.user, 'upload', req.ip, req.get('User-Agent'));
-  await newVersionDoc.save();
+  // Only now is the old version no longer the latest one.
+  originalDocument.isLatestVersion = false;
+  await originalDocument.save();
 
   res.status(201).json({
     success: true,

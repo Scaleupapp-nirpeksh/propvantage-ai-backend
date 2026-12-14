@@ -5,6 +5,7 @@ import asyncHandler from 'express-async-handler';
 import Contractor from '../models/contractorModel.js';
 import File from '../models/fileModel.js';
 import { uploadFileToS3 } from '../services/s3Service.js';
+import { systemCategory, removeStoredFiles } from '../services/storedFiles.js';
 import mongoose from 'mongoose';
 
 /**
@@ -249,6 +250,13 @@ const uploadContractorDocument = asyncHandler(async (req, res) => {
     throw new Error('Document type and name are required');
   }
 
+  // Check the kind of paper before anything is stored.
+  const documentTypes = Contractor.schema.path('documents')?.schema?.path('type')?.enumValues || [];
+  if (documentTypes.length && !documentTypes.includes(type)) {
+    res.status(400);
+    throw new Error(`Please choose what this paper is: ${documentTypes.join(', ')}.`);
+  }
+
   const contractor = await Contractor.findOne({
     _id: req.params.id,
     organization: req.user.organization
@@ -259,41 +267,54 @@ const uploadContractorDocument = asyncHandler(async (req, res) => {
     throw new Error('Contractor not found');
   }
 
+  // Contractor papers are kept under the company's "Contractor documents"
+  // kind of paper (made the first time it is needed).
+  const documentCategory = await systemCategory(req.user.organization, req.user._id, 'contractorDocuments');
+
   // Upload file to S3
   const folder = `contractors/${contractor._id}/documents`;
   const { url, s3Key } = await uploadFileToS3(file, folder);
+  const stored = { s3Key };
 
-  // Create file record
-  const fileRecord = await File.create({
-    organization: req.user.organization,
-    uploadedBy: req.user._id,
-    category: 'contractor-documents', // You might need to create this category
-    associatedResource: contractor._id,
-    resourceType: 'Contractor',
-    originalName: file.originalname,
-    fileName: name,
-    title: `${type} - ${contractor.name}`,
-    description: `${type} document for contractor ${contractor.name}`,
-    tags: ['contractor', 'document', type.toLowerCase().replace(/\s+/g, '-')],
-    mimeType: file.mimetype,
-    size: file.size,
-    url,
-    s3Key,
-    accessLevel: 'organization',
-    expiryDate: expiryDate ? new Date(expiryDate) : null
-  });
+  let fileRecord;
+  try {
+    // Create file record
+    fileRecord = await File.create({
+      organization: req.user.organization,
+      uploadedBy: req.user._id,
+      category: documentCategory._id,
+      associatedResource: contractor._id,
+      resourceType: 'Contractor',
+      originalName: file.originalname,
+      fileName: name,
+      title: `${type} - ${contractor.name}`,
+      description: `${type} document for contractor ${contractor.name}`,
+      tags: ['contractor', 'document', String(type).toLowerCase().replace(/\s+/g, '-')],
+      mimeType: file.mimetype,
+      size: file.size,
+      url,
+      s3Key,
+      accessLevel: 'organization',
+      expiryDate: expiryDate ? new Date(expiryDate) : null
+    });
+    stored.fileId = fileRecord._id;
 
-  // Add document to contractor
-  contractor.documents.push({
-    type,
-    name,
-    file: fileRecord._id,
-    uploadedAt: new Date(),
-    expiryDate: expiryDate ? new Date(expiryDate) : null,
-    verified: false
-  });
+    // Add document to contractor
+    contractor.documents.push({
+      type,
+      name,
+      file: fileRecord._id,
+      uploadedAt: new Date(),
+      expiryDate: expiryDate ? new Date(expiryDate) : null,
+      verified: false
+    });
 
-  await contractor.save();
+    await contractor.save();
+  } catch (err) {
+    // Leave nothing behind in storage or in the file list.
+    await removeStoredFiles([stored]);
+    throw err;
+  }
 
   res.status(201).json({
     success: true,

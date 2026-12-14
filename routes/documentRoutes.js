@@ -18,6 +18,7 @@ import {
   updateDocument,
   deleteDocument
 } from '../controllers/documentController.js';
+import { getDocumentAnalytics } from '../controllers/documentApprovalController.js';
 
 // Import security middleware
 import { protect, hasPermission } from '../middleware/authMiddleware.js';
@@ -139,6 +140,33 @@ router.get(
   getDocuments
 );
 
+// =============================================================================
+// SEARCH AND ANALYTICS — declared before '/:id', which would otherwise take
+// "search" and "analytics" as a document id.
+// =============================================================================
+
+// @route   GET /api/documents/search
+// @desc    Search documents
+// @access  Private (All roles)
+router.get(
+  '/search',
+  hasPermission(PERMISSIONS.DOCUMENTS.VIEW),
+  (req, res, next) => {
+    // Handled by the main getDocuments function with a search parameter
+    req.query.search = req.query.q || req.query.search;
+    return getDocuments(req, res, next);
+  }
+);
+
+// @route   GET /api/documents/analytics
+// @desc    Get document analytics
+// @access  Private (Management roles)
+router.get(
+  '/analytics',
+  hasPermission(PERMISSIONS.DOCUMENTS.ANALYTICS),
+  getDocumentAnalytics
+);
+
 // @route   GET /api/documents/:id
 // @desc    Get document by ID
 // @access  Private (All roles)
@@ -167,21 +195,8 @@ router.delete(
 );
 
 // =============================================================================
-// DOCUMENT SEARCH AND ADVANCED FEATURES
+// DOCUMENT BROWSING BY CATEGORY AND RESOURCE
 // =============================================================================
-
-// @route   GET /api/documents/search
-// @desc    Search documents
-// @access  Private (All roles)
-router.get(
-  '/search',
-  hasPermission(PERMISSIONS.DOCUMENTS.VIEW),
-  async (req, res) => {
-    // This will be handled by the main getDocuments function with search parameter
-    req.query.search = req.query.q || req.query.search;
-    await getDocuments(req, res);
-  }
-);
 
 // @route   GET /api/documents/category/:categoryId
 // @desc    Get documents by category
@@ -189,9 +204,9 @@ router.get(
 router.get(
   '/category/:categoryId',
   hasPermission(PERMISSIONS.DOCUMENTS.VIEW),
-  async (req, res) => {
+  (req, res, next) => {
     req.query.category = req.params.categoryId;
-    await getDocuments(req, res);
+    return getDocuments(req, res, next);
   }
 );
 
@@ -201,10 +216,10 @@ router.get(
 router.get(
   '/resource/:resourceType/:resourceId',
   hasPermission(PERMISSIONS.DOCUMENTS.VIEW),
-  async (req, res) => {
+  (req, res, next) => {
     req.query.resourceType = req.params.resourceType;
     req.query.associatedResource = req.params.resourceId;
-    await getDocuments(req, res);
+    return getDocuments(req, res, next);
   }
 );
 
