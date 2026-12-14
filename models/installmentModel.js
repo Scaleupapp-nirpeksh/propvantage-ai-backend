@@ -414,6 +414,9 @@ installmentSchema.methods.recordPayment = async function(paymentAmount, transact
 
 // Method to update installment status
 installmentSchema.methods.updateStatus = function() {
+  // A waived or cancelled instalment stays so (a waiver sets the amount to what
+  // was paid, which would otherwise read as "paid" on the next recalculation).
+  if (this.status === 'waived' || this.status === 'cancelled') return;
   const now = new Date();
   const graceEndDate = this.gracePeriodEndDate || this.currentDueDate;
   
