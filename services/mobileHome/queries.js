@@ -15,6 +15,7 @@ import Task from '../../models/taskModel.js';
 import CommissionInvoice from '../../models/commissionInvoiceModel.js';
 import ConstructionMilestone from '../../models/constructionMilestoneModel.js';
 import Prospect from '../../models/prospectModel.js';
+import CommissionRecovery from '../../models/commissionRecoveryModel.js';
 import { PERMISSIONS } from '../../config/permissions.js';
 import { projectScope } from './access.js';
 
@@ -264,8 +265,40 @@ export const clientFollowUpsDue = (viewer, { endOfToday, limit = 12 }) =>
 const RUPEE_BROKERAGE = { 'commissionAgreement.currency': { $in: [null, 'INR'] } };
 const BROKERAGE_OPEN = { 'commission.expectedAmount': { $gt: 0 }, 'commission.status': { $in: ['pending', 'partially_paid'] } };
 
-export const clientsWithBrokerageDue = (viewer, { limit = 8 }) =>
-  Prospect.find({ ...clientScope(viewer), ...RUPEE_BROKERAGE, ...BROKERAGE_OPEN })
+/**
+ * "Due to you" is brokerage EARNED on a booking that still stands and NOT YET PAID —
+ * whether or not an invoice has been sent (the Brokerage page's "Invoiced, not paid" is
+ * the part already invoiced). Left out, because nothing more is due on them:
+ *   - clients no longer at Booked;
+ *   - clients whose booking the developer cancelled (every developer booking for the
+ *     client is cancelled);
+ *   - clients with brokerage being taken back (a "to return" entry, made when a paid
+ *     booking falls through or the firm is removed from it).
+ * Brokerage written off or already paid is not open, so it is left out as well.
+ */
+async function brokerageNotDueIds(viewer) {
+  const scope = clientScope(viewer);
+  const [recovering, pushed] = await Promise.all([
+    CommissionRecovery.distinct('prospect', { cpOrg: scope.organization, prospect: { $ne: null } }),
+    Prospect.find({ ...scope, status: 'Booked', pushedToLead: { $ne: null }, ...BROKERAGE_OPEN }).select('pushedToLead').lean(),
+  ]);
+  const leads = pushed.map((p) => p.pushedToLead);
+  const cancelled = new Set();
+  if (leads.length) {
+    const sales = await Sale.find({ lead: { $in: leads } }).select('lead status').lean();
+    const byLead = new Map();
+    for (const s of sales) { const k = String(s.lead); byLead.set(k, [...(byLead.get(k) || []), s.status]); }
+    for (const [lead, statuses] of byLead) if (statuses.every((st) => st === 'Cancelled')) cancelled.add(lead);
+  }
+  return [...recovering, ...pushed.filter((p) => cancelled.has(String(p.pushedToLead))).map((p) => p._id)];
+}
+
+const brokerageDueMatch = async (viewer) => ({
+  ...clientScope(viewer), ...RUPEE_BROKERAGE, ...BROKERAGE_OPEN, status: 'Booked', _id: { $nin: await brokerageNotDueIds(viewer) },
+});
+
+export const clientsWithBrokerageDue = async (viewer, { limit = 8 }) =>
+  Prospect.find(await brokerageDueMatch(viewer))
     .select('firstName lastName booking.bookedAt booking.unitInfo commission.expectedAmount commission.payments.amount')
     .sort({ 'booking.bookedAt': 1 })
     .limit(limit)
@@ -274,11 +307,12 @@ export const clientsWithBrokerageDue = (viewer, { limit = 8 }) =>
 export const brokerageTotals = async (viewer, { startOfYear }) => {
   const paidSum = (input) => ({ $sum: { $map: { input, as: 'p', in: '$$p.amount' } } });
   const payments = { $ifNull: ['$commission.payments', []] };
+  const dueIds = (await Prospect.find(await brokerageDueMatch(viewer)).select('_id').lean()).map((p) => p._id);
   const [row] = await Prospect.aggregate([
     { $match: { ...clientScope(viewer), ...RUPEE_BROKERAGE } },
     {
       $project: {
-        open: { $in: ['$commission.status', ['pending', 'partially_paid']] },
+        open: { $in: ['$_id', dueIds] },
         expected: { $ifNull: ['$commission.expectedAmount', 0] },
         paid: paidSum(payments),
         paidThisYear: paidSum({
