@@ -190,3 +190,47 @@ export async function signedLink(s3Key) {
     expiresAt: new Date(Date.now() + LINK_SECONDS * 1000),
   };
 }
+
+// ─── Chat attachments ───────────────────────────────────────────────────────
+
+/**
+ * Give every attachment on these messages a link that opens it, also when the
+ * bucket is private. The file is found by its id, or (for older messages that
+ * only kept the storage address) by that address among this company's files;
+ * only files the company keeps are ever signed. Attachments whose file cannot
+ * be found keep the address they had. Works on plain objects (lean / toObject)
+ * and changes them in place.
+ * @returns {Promise<object|object[]>} the same messages
+ */
+export async function signMessageAttachments(messages, organization) {
+  const list = (Array.isArray(messages) ? messages : [messages]).filter(Boolean);
+  const ids = new Set();
+  const urls = new Set();
+  for (const m of list) {
+    for (const a of m.attachments || []) {
+      if (a?.file && mongoose.isValidObjectId(String(a.file))) ids.add(String(a.file));
+      else if (a?.url) urls.add(String(a.url));
+    }
+  }
+  if (!ids.size && !urls.size) return messages;
+
+  const or = [];
+  if (ids.size) or.push({ _id: { $in: [...ids] } });
+  if (urls.size) or.push({ url: { $in: [...urls] } });
+  const files = await File.find({ organization, $or: or }).select('_id url s3Key').lean();
+  const byId = new Map(files.map((f) => [String(f._id), f]));
+  const byUrl = new Map(files.map((f) => [f.url, f]));
+
+  for (const m of list) {
+    for (const a of m.attachments || []) {
+      if (!a) continue;
+      const f = (a.file && byId.get(String(a.file))) || (a.url && byUrl.get(String(a.url)));
+      if (!f?.s3Key) continue;
+      const link = await signedLink(f.s3Key);
+      a.file = a.file || f._id;
+      a.url = link.url;
+      a.urlExpiresAt = link.expiresAt;
+    }
+  }
+  return messages;
+}

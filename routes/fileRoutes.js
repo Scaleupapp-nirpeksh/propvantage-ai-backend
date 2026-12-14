@@ -51,4 +51,15 @@ router.get(
   getFileDownloadUrl
 );
 
+// A file that is too large, or sent under another field name, gets a plain answer.
+router.use((error, req, res, next) => {
+  if (error instanceof multer.MulterError) {
+    const message = error.code === 'LIMIT_FILE_SIZE'
+      ? 'This file is larger than 10 MB. Please choose a smaller one.'
+      : 'Please send one file at a time, as "file".';
+    return res.status(400).json({ success: false, message });
+  }
+  return next(error);
+});
+
 export default router;

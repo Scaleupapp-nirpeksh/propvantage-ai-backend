@@ -6,6 +6,8 @@ import mongoose from 'mongoose';
 import Conversation, { ENTITY_TYPES } from '../models/conversationModel.js';
 import Message from '../models/messageModel.js';
 import User from '../models/userModel.js';
+import File from '../models/fileModel.js';
+import { systemCategory, saveUploadedFile, signMessageAttachments, signedLink } from '../services/storedFiles.js';
 import {
   getEntityParticipants,
   getEntityDisplayLabel,
@@ -532,10 +534,39 @@ const sendMessage = asyncHandler(async (req, res) => {
     throw new Error('Not authorized to send messages in this conversation');
   }
 
+  // Attachments that name a kept file must be this company's file, one this
+  // person may open; its stored details are used rather than what was sent.
+  let messageAttachments = [];
+  if (attachments !== undefined && !Array.isArray(attachments)) {
+    res.status(400);
+    throw new Error('Attachments could not be read. Please attach the file again.');
+  }
+  for (const a of attachments || []) {
+    if (!a || typeof a !== 'object') continue;
+    if (a.file) {
+      const kept = mongoose.isValidObjectId(String(a.file))
+        ? await File.findOne({ _id: a.file, organization: req.user.organization })
+        : null;
+      if (!kept || !kept.hasUserAccess(req.user)) {
+        res.status(400);
+        throw new Error('One of the files could not be found. Please attach it again.');
+      }
+      messageAttachments.push({
+        file: kept._id,
+        fileName: a.fileName || kept.originalName,
+        fileSize: kept.size,
+        mimeType: kept.mimeType,
+        url: kept.url,
+      });
+    } else {
+      messageAttachments.push({ fileName: a.fileName, fileSize: a.fileSize, mimeType: a.mimeType, url: a.url });
+    }
+  }
+
   // Determine message type
   let messageType = 'text';
   if (entityReference) messageType = 'entity_reference';
-  else if (attachments?.length && !text) messageType = 'file';
+  else if (messageAttachments.length && !text) messageType = 'file';
 
   // Build reply-to data
   let replyToData;
@@ -564,7 +595,7 @@ const sendMessage = asyncHandler(async (req, res) => {
     sender: req.user._id,
     type: messageType,
     content: { text },
-    attachments: attachments || [],
+    attachments: messageAttachments,
     entityReference,
     mentions: mentions || [],
     replyTo: replyToData,
@@ -582,12 +613,16 @@ const sendMessage = asyncHandler(async (req, res) => {
     { path: 'mentions', select: 'firstName lastName' },
   ]);
 
+  // Attachments go out with a link that opens them (the bucket is private).
+  const outgoing = message.toObject();
+  await signMessageAttachments(outgoing, req.user.organization);
+
   // Emit via Socket.IO
   const io = req.app.get('io');
   if (io) {
     emitToConversation(io, conversation._id.toString(), 'message:new', {
       conversationId: conversation._id,
-      message,
+      message: outgoing,
     });
   }
 
@@ -600,7 +635,7 @@ const sendMessage = asyncHandler(async (req, res) => {
 
   res.status(201).json({
     success: true,
-    data: { message },
+    data: { message: outgoing },
   });
 });
 
@@ -653,6 +688,7 @@ const getMessages = asyncHandler(async (req, res) => {
     }
     return msg;
   });
+  await signMessageAttachments(transformed, req.user.organization);
 
   res.json({
     success: true,
@@ -691,6 +727,7 @@ const getPinnedMessages = asyncHandler(async (req, res) => {
     .sort({ pinnedAt: -1 })
     .limit(50)
     .lean();
+  await signMessageAttachments(messages, req.user.organization);
 
   res.json({
     success: true,
@@ -1140,6 +1177,90 @@ const getOnlineUsersEndpoint = asyncHandler(async (req, res) => {
 // EXPORTS
 // ═══════════════════════════════════════════════════════════════
 
+// ═══════════════════════════════════════════════════════════════
+// ATTACHMENTS
+// ═══════════════════════════════════════════════════════════════
+
+/**
+ * @desc    Keep a photo or file for a conversation (then send it with
+ *          POST /conversations/:id/messages, attachments: [data.attachment]).
+ *          The same path as files/upload, with resourceType Conversation.
+ * @route   POST /api/chat/conversations/:id/attachments   (multipart, field "file")
+ * @access  Private (chat:send)
+ */
+const uploadChatAttachment = asyncHandler(async (req, res) => {
+  const conversation = mongoose.isValidObjectId(req.params.id)
+    ? await Conversation.findOne({ _id: req.params.id, organization: req.user.organization })
+    : null;
+  if (!conversation || !conversation.isParticipant(req.user._id)) {
+    res.status(403);
+    throw new Error('Not authorized to send messages in this conversation');
+  }
+  if (!req.file) {
+    res.status(400);
+    throw new Error('Please choose a photo or file to send.');
+  }
+
+  const category = await systemCategory(req.user.organization, req.user._id, 'chatFiles');
+  const file = await saveUploadedFile({
+    file: req.file,
+    organization: req.user.organization,
+    uploadedBy: req.user._id,
+    resourceType: 'Conversation',
+    associatedResource: conversation._id,
+    category: category._id,
+    extra: { title: req.file.originalname, accessLevel: 'organization' },
+  });
+
+  const link = await signedLink(file.s3Key);
+  res.status(201).json({
+    success: true,
+    data: {
+      attachment: {
+        file: file._id,
+        fileName: file.originalName,
+        fileSize: file.size,
+        mimeType: file.mimeType,
+        url: link.url,
+        urlExpiresAt: link.expiresAt,
+      },
+      file,
+    },
+  });
+});
+
+/**
+ * @desc    A fresh link that opens one attachment of a message (works when the
+ *          bucket is private, and for older messages too).
+ * @route   GET /api/chat/messages/:id/attachments/:index
+ * @access  Private (chat:view, and in the conversation)
+ */
+const getAttachmentLink = asyncHandler(async (req, res) => {
+  const message = mongoose.isValidObjectId(req.params.id)
+    ? await Message.findOne({ _id: req.params.id, organization: req.user.organization }).lean()
+    : null;
+  const conversation = message
+    ? await Conversation.findOne({ _id: message.conversation, organization: req.user.organization })
+    : null;
+  if (!message || !conversation || !conversation.isParticipant(req.user._id)) {
+    res.status(404);
+    throw new Error('This file could not be found.');
+  }
+  const index = Number.parseInt(req.params.index, 10);
+  const attachment = !message.isDeleted && Number.isInteger(index) ? (message.attachments || [])[index] : null;
+  if (!attachment) {
+    res.status(404);
+    throw new Error('This file could not be found.');
+  }
+  const copy = { ...attachment };
+  await signMessageAttachments({ attachments: [copy] }, req.user.organization);
+  if (!copy.urlExpiresAt) {
+    res.status(404);
+    throw new Error('This file is no longer kept.');
+  }
+  res.json({ url: copy.url, expiresAt: copy.urlExpiresAt, fileName: copy.fileName || null });
+});
+
 export {
   // Conversations
   createConversation,
@@ -1161,6 +1282,8 @@ export {
   togglePin,
   forwardMessage,
   createTaskFromMessage,
+  uploadChatAttachment,
+  getAttachmentLink,
   // Entity
   getEntityConversation,
   // Search & Presence
