@@ -10,6 +10,7 @@ import { uploadFileToS3 } from '../services/s3Service.js';
 import { systemCategory, removeStoredFiles } from '../services/storedFiles.js';
 import mongoose from 'mongoose';
 import { verifyProjectAccess, projectAccessFilter } from '../utils/projectAccessHelper.js';
+import { PERMISSIONS } from '../config/permissions.js';
 
 // =============================================================================
 // CONSTRUCTION MILESTONE MANAGEMENT
@@ -276,9 +277,12 @@ const updateMilestoneProgress = asyncHandler(async (req, res) => {
   // Verify project-level access
   verifyProjectAccess(req, res, milestone.project?._id || milestone.project);
 
-  // Check if user has permission to update this milestone
-  if (milestone.assignedTo.toString() !== req.user._id.toString() && 
-      !['Business Head', 'Project Director', 'Sales Manager'].includes(req.user.role)) {
+  // Who may move progress is decided by permissions, not by the old role name: the owner, anyone
+  // whose role has "Update construction progress" (the route already requires it), and the
+  // person the milestone is assigned to.
+  const isAssigned = String(milestone.assignedTo || '') === String(req.user._id);
+  const mayUpdate = req.isOwner || (req.userPermissions || []).includes(PERMISSIONS.CONSTRUCTION.PROGRESS) || isAssigned;
+  if (!mayUpdate) {
     res.status(403);
     throw new Error('You do not have permission to update this milestone');
   }
